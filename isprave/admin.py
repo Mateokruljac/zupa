@@ -1,6 +1,8 @@
 """Django admin registracije za Isprave."""
+from django.apps import apps
 from django.contrib import admin
 
+from core.admin_imports import enable_app_model_import_export
 from isprave.models import RegisterTemplate, RegisterTemplateVersion
 from pastoral.admin_mixins import ProtectedReferenceAdminMixin
 
@@ -31,3 +33,6 @@ class RegisterTemplateVersionAdmin(ProtectedReferenceAdminMixin, admin.ModelAdmi
     search_fields = ('template__name', 'template__code')
     autocomplete_fields = ('template', 'published_by')
     readonly_fields = ('id', 'created_at', 'updated_at')
+
+
+enable_app_model_import_export(*apps.get_app_config('isprave').get_models())

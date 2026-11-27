@@ -62,6 +62,93 @@ def baptism_stipend_amount(baptism_record: dict) -> Decimal:
         return Decimal('0')
 
 
+def _authenticated_actor(actor):
+    return actor if getattr(actor, 'is_authenticated', False) else None
+
+
+def _baptism_detail_values(baptism_record: dict) -> dict:
+    child_name = split_person_name(baptism_record.get('childName')) or ('', '')
+    godparent_name = split_person_name(
+        baptism_record.get('godparents')
+    ) or ('', '')
+    minister_name = split_person_name(
+        baptism_record.get('celebrant')
+    ) or ('', '')
+    legacy_parents = str(
+        baptism_record.get('parents') or ''
+    ).split('/', maxsplit=1)
+    father_name = split_person_name(legacy_parents[0]) or ('', '')
+    mother_name = split_person_name(
+        legacy_parents[1] if len(legacy_parents) > 1 else ''
+    ) or ('', '')
+    return {
+        'entry_number': baptism_record.get('entryNumber'),
+        'birth_date': parse_iso_date(baptism_record.get('birthDate')),
+        'baptism_date': parse_iso_date(baptism_record.get('baptismDate')),
+        'child_first_name': (
+            baptism_record.get('childFirstName') or child_name[0]
+        ),
+        'child_last_name': (
+            baptism_record.get('childLastName') or child_name[1]
+        ),
+        'child_sex': (
+            baptism_record.get('childSex') or BaptismDetails.ChildSex.SON
+        ),
+        'baptism_place': baptism_record.get('baptismPlace') or '',
+        'identifier_type': baptism_record.get('identifierType') or None,
+        'identifier_value': baptism_record.get('identifierValue') or None,
+        'father_first_name': (
+            baptism_record.get('fatherFirstName') or father_name[0]
+        ),
+        'father_last_name': (
+            baptism_record.get('fatherLastName') or father_name[1]
+        ),
+        'father_religion': baptism_record.get('fatherReligion') or '',
+        'mother_first_name': (
+            baptism_record.get('motherFirstName') or mother_name[0]
+        ),
+        'mother_last_name': (
+            baptism_record.get('motherLastName') or mother_name[1]
+        ),
+        'mother_religion': baptism_record.get('motherReligion') or '',
+        'parents_canonically_married': baptism_record.get(
+            'parentsCanonicallyMarried',
+            True,
+        ),
+        'residence_address': baptism_record.get('residenceAddress') or '',
+        'godparent_first_name': (
+            baptism_record.get('godparentFirstName') or godparent_name[0]
+        ),
+        'godparent_last_name': (
+            baptism_record.get('godparentLastName') or godparent_name[1]
+        ),
+        'minister_first_name': (
+            baptism_record.get('ministerFirstName') or minister_name[0]
+        ),
+        'minister_last_name': (
+            baptism_record.get('ministerLastName') or minister_name[1]
+        ),
+        'minister_role': baptism_record.get('ministerRole') or '',
+        'confirmation_date': parse_iso_date(
+            baptism_record.get('confirmationDate')
+        ),
+        'confirmation_place': baptism_record.get('confirmationPlace') or None,
+        'confirmation_parish': baptism_record.get('confirmationParish') or None,
+        'marriage_date': parse_iso_date(baptism_record.get('marriageDate')),
+        'marriage_parish': baptism_record.get('marriageParish') or None,
+        'spouse_first_name': baptism_record.get('spouseFirstName') or None,
+        'spouse_last_name': baptism_record.get('spouseLastName') or None,
+        'notes': baptism_record.get('notes') or None,
+        'physical_page': baptism_record.get('physicalPage') or None,
+        'godparent_certificate_received': bool(
+            baptism_record.get('godparentCertReceived', False)
+        ),
+        'operational_status': baptism_record.get('status') or 'upis',
+        'stipend': baptism_stipend_amount(baptism_record),
+        'stipend_paid': bool(baptism_record.get('stipendPaid', False)),
+    }
+
+
 @with_tenant_schema
 def get_compatibility_template_version() -> RegisterTemplateVersion:
     template, _ = RegisterTemplate.objects.get_or_create(
@@ -284,8 +371,8 @@ def _synchronize_register_entry(
             page_number=str(baptism_record.get('physicalPage') or ''),
             entry_date=baptism_date,
             status=RegisterEntry.Status.DRAFT,
-            created_by=actor if getattr(actor, 'is_authenticated', False) else None,
-            updated_by=actor if getattr(actor, 'is_authenticated', False) else None,
+            created_by=_authenticated_actor(actor),
+            updated_by=_authenticated_actor(actor),
         )
     else:
         register_entry.register_book_year = register_book_year
@@ -296,9 +383,7 @@ def _synchronize_register_entry(
         register_entry.entry_date = baptism_date
         if register_entry.status == RegisterEntry.Status.CANCELLED:
             register_entry.status = RegisterEntry.Status.DRAFT
-        register_entry.updated_by = (
-            actor if getattr(actor, 'is_authenticated', False) else None
-        )
+        register_entry.updated_by = _authenticated_actor(actor)
         register_entry.save(update_fields=(
             'register_book_year', 'template_version', 'entry_number',
             'entry_reference', 'page_number', 'entry_date', 'status',
@@ -339,8 +424,8 @@ def synchronize_baptism_record(
             source=SacramentalEvent.Source.MANUAL,
             status=SacramentalEvent.Status.DRAFT,
             celebrating_parish=parish,
-            created_by=actor if getattr(actor, 'is_authenticated', False) else None,
-            updated_by=actor if getattr(actor, 'is_authenticated', False) else None,
+            created_by=_authenticated_actor(actor),
+            updated_by=_authenticated_actor(actor),
         )
 
     event.event_date = parse_iso_date(baptism_record.get('baptismDate'))
@@ -350,7 +435,7 @@ def synchronize_baptism_record(
     event.canonical_tradition = parish.canonical_tradition_for_events()
     if event.status == SacramentalEvent.Status.CANCELLED:
         event.status = SacramentalEvent.Status.DRAFT
-    event.updated_by = actor if getattr(actor, 'is_authenticated', False) else None
+    event.updated_by = _authenticated_actor(actor)
     event.save(update_fields=(
         'event_date', 'place_name', 'minister_name', 'liturgical_tradition',
         'canonical_tradition', 'status', 'updated_by', 'updated_at',
@@ -368,51 +453,7 @@ def synchronize_baptism_record(
     baptism_details = BaptismDetails.objects.filter(event=event).first()
     if baptism_details is None:
         baptism_details = BaptismDetails(event=event)
-    child_name = split_person_name(baptism_record.get('childName')) or ('', '')
-    godparent_name = split_person_name(baptism_record.get('godparents')) or ('', '')
-    minister_name = split_person_name(baptism_record.get('celebrant')) or ('', '')
-    legacy_parents = str(baptism_record.get('parents') or '').split('/', maxsplit=1)
-    father_name = split_person_name(legacy_parents[0]) or ('', '')
-    mother_name = split_person_name(
-        legacy_parents[1] if len(legacy_parents) > 1 else ''
-    ) or ('', '')
-    detail_values = {
-        'entry_number': baptism_record.get('entryNumber'),
-        'birth_date': parse_iso_date(baptism_record.get('birthDate')),
-        'baptism_date': parse_iso_date(baptism_record.get('baptismDate')),
-        'child_first_name': baptism_record.get('childFirstName') or child_name[0],
-        'child_last_name': baptism_record.get('childLastName') or child_name[1],
-        'child_sex': baptism_record.get('childSex') or BaptismDetails.ChildSex.SON,
-        'baptism_place': baptism_record.get('baptismPlace') or '',
-        'identifier_type': baptism_record.get('identifierType') or None,
-        'identifier_value': baptism_record.get('identifierValue') or None,
-        'father_first_name': baptism_record.get('fatherFirstName') or father_name[0],
-        'father_last_name': baptism_record.get('fatherLastName') or father_name[1],
-        'father_religion': baptism_record.get('fatherReligion') or '',
-        'mother_first_name': baptism_record.get('motherFirstName') or mother_name[0],
-        'mother_last_name': baptism_record.get('motherLastName') or mother_name[1],
-        'mother_religion': baptism_record.get('motherReligion') or '',
-        'parents_canonically_married': baptism_record.get('parentsCanonicallyMarried', True),
-        'residence_address': baptism_record.get('residenceAddress') or '',
-        'godparent_first_name': baptism_record.get('godparentFirstName') or godparent_name[0],
-        'godparent_last_name': baptism_record.get('godparentLastName') or godparent_name[1],
-        'minister_first_name': baptism_record.get('ministerFirstName') or minister_name[0],
-        'minister_last_name': baptism_record.get('ministerLastName') or minister_name[1],
-        'minister_role': baptism_record.get('ministerRole') or '',
-        'confirmation_date': parse_iso_date(baptism_record.get('confirmationDate')),
-        'confirmation_place': baptism_record.get('confirmationPlace') or None,
-        'confirmation_parish': baptism_record.get('confirmationParish') or None,
-        'marriage_date': parse_iso_date(baptism_record.get('marriageDate')),
-        'marriage_parish': baptism_record.get('marriageParish') or None,
-        'spouse_first_name': baptism_record.get('spouseFirstName') or None,
-        'spouse_last_name': baptism_record.get('spouseLastName') or None,
-        'notes': baptism_record.get('notes') or None,
-        'physical_page': baptism_record.get('physicalPage') or None,
-        'godparent_certificate_received': bool(baptism_record.get('godparentCertReceived', False)),
-        'operational_status': baptism_record.get('status') or 'upis',
-        'stipend': baptism_stipend_amount(baptism_record),
-        'stipend_paid': bool(baptism_record.get('stipendPaid', False)),
-    }
+    detail_values = _baptism_detail_values(baptism_record)
     for field_name, field_value in detail_values.items():
         setattr(baptism_details, field_name, field_value)
     baptism_details.save(update_fields=(
@@ -424,7 +465,7 @@ def synchronize_baptism_record(
     )
     RegistryAuditEvent.objects.create(
         parish=parish,
-        actor=actor if getattr(actor, 'is_authenticated', False) else None,
+        actor=_authenticated_actor(actor),
         event_type='baptism_created' if created else 'baptism_updated',
         target_type='baptism',
         target_id=source_identifier,
@@ -452,7 +493,7 @@ def cancel_synchronized_baptism(
     if event is None:
         return False
     event.status = SacramentalEvent.Status.CANCELLED
-    event.updated_by = actor if getattr(actor, 'is_authenticated', False) else None
+    event.updated_by = _authenticated_actor(actor)
     event.save(update_fields=('status', 'updated_by', 'updated_at'))
     register_entry = getattr(event, 'register_entry', None)
     if register_entry:

@@ -13427,42 +13427,6 @@ body.family-filters-open .family-list-card {
   }
 }
 
-/*
- * Kompaktni laptop prikaz.
- * Na uobičajenim laptop širinama administracija koristi gustoću usporedivu
- * s 67% prikazom na velikom monitoru. Mobilni i tablet prikaz ostaju zasebni.
- */
-@media (min-width: 1101px) and (max-width: 1600px) {
-  body[data-django-shell="1"] {
-    overflow-x: hidden;
-  }
-
-  body[data-django-shell="1"] .app-shell {
-    min-height: 149.2538vh;
-    overflow-x: clip;
-    zoom: 0.67;
-  }
-
-  body[data-django-shell="1"] .sidebar,
-  body[data-django-shell="1"] .main {
-    min-height: 149.2538vh;
-  }
-
-  body[data-django-shell="1"] .sidebar {
-    max-height: 149.2538vh;
-  }
-
-  body[data-django-shell="1"] .main,
-  body[data-django-shell="1"] .content,
-  body[data-django-shell="1"] #page-root,
-  body[data-django-shell="1"] #dashboard-root {
-    min-width: 0;
-  }
-
-  body[data-django-shell="1"] .flash-messages {
-    zoom: 0.67;
-  }
-}
 /* Karta odabrane ulice zadržava se unutar postojećeg detaljnog stupca. */
 .street-map {
   margin: 14px 0 18px;

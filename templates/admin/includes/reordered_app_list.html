@@ -1,20 +1,34 @@
-{% load i18n admin_reorder %}
-{% get_admin_reorder_groups as admin_groups %}
-{% if admin_groups %}
+{% load i18n %}
+{% if available_apps %}
 <div class="pastoral-admin-grid{% if compact %} pastoral-admin-grid--compact{% endif %}">
-  {% for group in admin_groups %}
-  <section class="module pastoral-admin-group" aria-labelledby="{{ group.id }}">
+  {% for app in available_apps %}
+  <section class="module pastoral-admin-group app-{{ app.app_label }}" aria-labelledby="admin-app-{{ app.app_label }}">
     <div class="pastoral-admin-group__head">
-      <h2 id="{{ group.id }}">{{ group.label }}</h2>
-      {% if not compact and group.description %}<p>{{ group.description }}</p>{% endif %}
+      <h2 id="admin-app-{{ app.app_label }}">
+        <a href="{{ app.app_url }}">{{ app.name }}</a>
+      </h2>
     </div>
     <table>
       <tbody>
-      {% for model in group.models %}
-        <tr class="model-{{ model.model_name }}{% if model.url in request.path %} current-model{% endif %}">
-          <th scope="row"><a href="{{ model.url }}"{% if model.url in request.path %} aria-current="page"{% endif %}>{{ model.name }}</a></th>
-          {% if model.add_url %}<td><a href="{{ model.add_url }}" class="addlink">{% translate "Add" %}</a></td>{% else %}<td></td>{% endif %}
-          <td><a href="{{ model.url }}" class="changelink">{% translate "View" %}</a></td>
+      {% for model in app.models %}
+        <tr class="model-{{ model.object_name|lower }}{% if model.admin_url in request.path %} current-model{% endif %}">
+          <th scope="row">
+            {% if model.admin_url %}
+              <a href="{{ model.admin_url }}"{% if model.admin_url in request.path %} aria-current="page"{% endif %}>{{ model.name }}</a>
+            {% else %}
+              {{ model.name }}
+            {% endif %}
+          </th>
+          <td>
+            {% if model.add_url %}<a href="{{ model.add_url }}" class="addlink">{% translate "Add" %}</a>{% endif %}
+          </td>
+          <td>
+            {% if model.admin_url %}
+              <a href="{{ model.admin_url }}" class="{% if model.view_only %}viewlink{% else %}changelink{% endif %}">
+                {% if model.view_only %}{% translate "View" %}{% else %}{% translate "Change" %}{% endif %}
+              </a>
+            {% endif %}
+          </td>
         </tr>
       {% endfor %}
       </tbody>

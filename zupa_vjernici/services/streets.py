@@ -75,47 +75,149 @@ def _street_query(**params) -> str:
     return urlencode(cleaned)
 
 
-def streets_page_context(
-    data: dict,
-    request,
-    parish_settings: dict | None = None,
-    parish=None,
-) -> dict:
+def _families_grouped_by_street(data: dict) -> dict[str, list]:
     families_by_street: dict[str, list] = {}
     for family in data.get('families', []):
         street_id = family.get('streetId') or ''
         if street_id:
             families_by_street.setdefault(street_id, []).append(family)
+    return families_by_street
 
-    family_counts = {
-        street_id: len(street_families)
-        for street_id, street_families in families_by_street.items()
-    }
 
+def _street_sorting(request) -> tuple[str, str]:
     sort_key = (request.GET.get('sort') or 'families').strip().casefold()
     if sort_key not in {'families', 'name'}:
         sort_key = 'families'
     sort_dir = (request.GET.get('dir') or 'desc').strip().casefold()
     if sort_dir not in {'asc', 'desc'}:
         sort_dir = 'desc' if sort_key == 'families' else 'asc'
+    return sort_key, sort_dir
 
-    all_streets = list(data.get('streets', []))
+
+def _sorted_streets(
+    streets: list[dict],
+    family_counts: dict[str, int],
+    *,
+    sort_key: str,
+    sort_dir: str,
+) -> list[dict]:
+    sorted_streets = list(streets)
     reverse = sort_dir == 'desc'
     if sort_key == 'families':
         # Broj obitelji (desc/asc); unutar istog broja uvijek A→Ž.
         sign = -1 if reverse else 1
-        all_streets.sort(
+        sorted_streets.sort(
             key=lambda street: (
                 sign * family_counts.get(street.get('id') or '', 0),
                 (street.get('name') or '').casefold(),
             ),
         )
     else:
-        all_streets.sort(
+        sorted_streets.sort(
             key=lambda street: (street.get('name') or '').casefold(),
             reverse=reverse,
         )
+    return sorted_streets
 
+
+def _street_map_context(
+    selected_street: dict | None,
+    parish_settings: dict | None,
+    parish,
+) -> dict:
+    map_context = {
+        'street_map_query': '',
+        'street_map_embed_url': '',
+        'street_map_external_url': '',
+        'street_history': [],
+    }
+    if not selected_street:
+        return map_context
+
+    parish_city = (parish_settings or {}).get('city') or ''
+    street_city = (selected_street.get('city') or '').strip() or parish_city
+    map_query = ', '.join(
+        address_part
+        for address_part in (
+            selected_street.get('name') or '',
+            street_city,
+            'Hrvatska',
+        )
+        if address_part
+    )
+    encoded_map_query = quote_plus(map_query)
+    map_context.update({
+        'street_map_query': map_query,
+        'street_map_embed_url': (
+            f'https://www.google.com/maps?q={encoded_map_query}&output=embed'
+        ),
+        'street_map_external_url': (
+            'https://www.google.com/maps/search/'
+            f'?api=1&query={encoded_map_query}'
+        ),
+    })
+    if parish is not None:
+        map_context['street_history'] = street_name_history(
+            parish,
+            selected_street.get('id') or '',
+        )
+    return map_context
+
+
+def _street_query_context(
+    *,
+    search_term: str,
+    sort_key: str,
+    sort_dir: str,
+    page: int,
+) -> dict:
+    filter_params = {}
+    if search_term:
+        filter_params['q'] = search_term
+    if sort_key != 'families':
+        filter_params['sort'] = sort_key
+    if not (sort_key == 'families' and sort_dir == 'desc'):
+        filter_params['dir'] = sort_dir
+
+    list_params = dict(filter_params)
+    if page > 1:
+        list_params['page'] = page
+    families_sort_dir = (
+        'asc' if sort_key == 'families' and sort_dir == 'desc' else 'desc'
+    )
+    name_sort_dir = (
+        'desc' if sort_key == 'name' and sort_dir == 'asc' else 'asc'
+    )
+    return {
+        'street_sort_families_href': (
+            f'?{_street_query(q=search_term, sort="families", dir=families_sort_dir)}'
+        ),
+        'street_sort_name_href': (
+            f'?{_street_query(q=search_term, sort="name", dir=name_sort_dir)}'
+        ),
+        'street_query': urlencode(filter_params),
+        'street_list_query': urlencode(list_params),
+    }
+
+
+def streets_page_context(
+    data: dict,
+    request,
+    parish_settings: dict | None = None,
+    parish=None,
+) -> dict:
+    families_by_street = _families_grouped_by_street(data)
+    family_counts = {
+        street_id: len(street_families)
+        for street_id, street_families in families_by_street.items()
+    }
+    sort_key, sort_dir = _street_sorting(request)
+    all_streets = _sorted_streets(
+        data.get('streets', []),
+        family_counts,
+        sort_key=sort_key,
+        sort_dir=sort_dir,
+    )
     search_term = (request.GET.get('q') or '').strip()
     filtered_streets = filter_streets(all_streets, search_term=search_term)
     street_pagination = paginate_streets(
@@ -137,35 +239,11 @@ def streets_page_context(
         families_by_street.get(selected_street_id, []),
         key=lambda family: (family.get('surname') or '').lower(),
     )
-    street_map_query = ''
-    street_map_embed_url = ''
-    street_map_external_url = ''
-    street_history = []
-    if selected_street:
-        parish_city = (parish_settings or {}).get('city') or ''
-        street_city = (selected_street.get('city') or '').strip() or parish_city
-        street_map_query = ', '.join(
-            address_part
-            for address_part in (
-                selected_street.get('name') or '',
-                street_city,
-                'Hrvatska',
-            )
-            if address_part
-        )
-        encoded_map_query = quote_plus(street_map_query)
-        street_map_embed_url = (
-            f'https://www.google.com/maps?q={encoded_map_query}&output=embed'
-        )
-        street_map_external_url = (
-            f'https://www.google.com/maps/search/?api=1&query={encoded_map_query}'
-        )
-        if parish is not None:
-            street_history = street_name_history(
-                parish,
-                selected_street.get('id') or '',
-            )
-
+    map_context = _street_map_context(
+        selected_street,
+        parish_settings,
+        parish,
+    )
     assigned_families_count = sum(
         len(street_families_list)
         for street_families_list in families_by_street.values()
@@ -174,23 +252,11 @@ def streets_page_context(
     street_card_tab = request.GET.get('tab', 'ulica')
     if street_card_tab not in {'ulica', 'obitelji'}:
         street_card_tab = 'ulica'
-
-    street_filter_params = {}
-    if search_term:
-        street_filter_params['q'] = search_term
-    if sort_key != 'families':
-        street_filter_params['sort'] = sort_key
-    if not (sort_key == 'families' and sort_dir == 'desc'):
-        street_filter_params['dir'] = sort_dir
-    street_list_params = dict(street_filter_params)
-    if street_pagination['page'] > 1:
-        street_list_params['page'] = street_pagination['page']
-
-    families_sort_dir = (
-        'asc' if sort_key == 'families' and sort_dir == 'desc' else 'desc'
-    )
-    name_sort_dir = (
-        'desc' if sort_key == 'name' and sort_dir == 'asc' else 'asc'
+    query_context = _street_query_context(
+        search_term=search_term,
+        sort_key=sort_key,
+        sort_dir=sort_dir,
+        page=street_pagination['page'],
     )
 
     return {
@@ -199,10 +265,7 @@ def streets_page_context(
         'selected_street': selected_street,
         'selected_street_id': selected_street_id,
         'street_families': street_families,
-        'street_map_query': street_map_query,
-        'street_map_embed_url': street_map_embed_url,
-        'street_map_external_url': street_map_external_url,
-        'street_history': street_history,
+        **map_context,
         'family_counts': family_counts,
         'assigned_families_count': assigned_families_count,
         'show_new_street_dialog': request.GET.get('new') == '1',
@@ -212,13 +275,6 @@ def streets_page_context(
             'sort': sort_key,
             'dir': sort_dir,
         },
-        'street_sort_families_href': (
-            f'?{_street_query(q=search_term, sort="families", dir=families_sort_dir)}'
-        ),
-        'street_sort_name_href': (
-            f'?{_street_query(q=search_term, sort="name", dir=name_sort_dir)}'
-        ),
-        'street_query': urlencode(street_filter_params),
-        'street_list_query': urlencode(street_list_params),
+        **query_context,
         'street_pagination': street_pagination,
     }

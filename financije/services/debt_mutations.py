@@ -18,6 +18,89 @@ from datetime import date, datetime, timezone
 from pastoral.services.dates import today_iso
 
 
+def _record_by_id(records: list[dict], public_identifier) -> dict | None:
+    return next(
+        (
+            record
+            for record in records
+            if record.get('id') == public_identifier
+        ),
+        None,
+    )
+
+
+def _mark_contribution_paid(data: dict, source: dict) -> bool:
+    family = _record_by_id(
+        data.get('families', []),
+        source.get('familyId'),
+    )
+    if not family:
+        return False
+    contribution = next(
+        (
+            contribution_record
+            for contribution_record in family.get('contributions', [])
+            if contribution_record.get('year') == source.get('year')
+            and (contribution_record.get('category') or 'lukno') == 'lukno'
+        ),
+        None,
+    )
+    if not contribution:
+        return False
+    contribution['luknoPaid'] = True
+    contribution['luknoPaidAt'] = today_iso()
+    return True
+
+
+def _mark_intention_paid(data: dict, source: dict) -> bool:
+    intention = _record_by_id(data.get('intentions', []), source.get('id'))
+    if not intention:
+        return False
+    intention['paid'] = True
+    intention['paymentId'] = (
+        intention.get('paymentId')
+        or f"MAN-{uuid.uuid4().hex[:6].upper()}"
+    )
+    intention['paidAt'] = datetime.now(timezone.utc).isoformat()
+    return True
+
+
+def _mark_sacrament_paid(data: dict, source: dict) -> bool:
+    sacrament_record = _record_by_id(
+        data.get(source.get('type'), []),
+        source.get('id'),
+    )
+    if not sacrament_record:
+        return False
+    sacrament_record['stipendPaid'] = True
+    sacrament_record['stipendPaidAt'] = today_iso()
+    return True
+
+
+def _mark_formation_paid(data: dict, source: dict) -> bool:
+    group = _record_by_id(
+        data.get(source.get('type'), []),
+        source.get('id'),
+    )
+    if not group:
+        return False
+    group['groupFeePaid'] = True
+    group['groupFeePaidAt'] = today_iso()
+    return True
+
+
+def _mark_parish_debt_paid(data: dict, source: dict) -> bool:
+    parish_debt = _record_by_id(
+        data.get('parishDebts', []),
+        source.get('id'),
+    )
+    if not parish_debt:
+        return False
+    parish_debt['paid'] = True
+    parish_debt['paidAt'] = today_iso()
+    return True
+
+
 def mark_debt_paid(data: dict, source: dict) -> bool:
     """
     Označava jednu potraživanu ili obveznu stavku kao plaćenu.
@@ -44,106 +127,18 @@ def mark_debt_paid(data: dict, source: dict) -> bool:
     if not source:
         return False
     source_type = source.get('type')
-    if source_type == 'contribution':
-        family = next(
-            (
-                family_record
-                for family_record in data.get('families', [])
-                if family_record.get('id') == source.get('familyId')
-            ),
-            None,
-        )
-        if not family:
-            return False
-        contribution = next(
-            (
-                contribution_record
-                for contribution_record in family.get('contributions', [])
-                if contribution_record.get('year') == source.get('year')
-                and (contribution_record.get('category') or 'lukno') == 'lukno'
-            ),
-            None,
-        )
-        if not contribution:
-            return False
-        contribution['luknoPaid'] = True
-        contribution['luknoPaidAt'] = today_iso()
-        return True
-    if source_type == 'intention':
-        intention = next(
-            (
-                intention_record
-                for intention_record in data.get('intentions', [])
-                if intention_record.get('id') == source.get('id')
-            ),
-            None,
-        )
-        if not intention:
-            return False
-        intention['paid'] = True
-        intention['paymentId'] = (
-            intention.get('paymentId')
-            or f"MAN-{uuid.uuid4().hex[:6].upper()}"
-        )
-        intention['paidAt'] = datetime.now(timezone.utc).isoformat()
-        return True
-    if source_type in ('baptisms', 'weddings', 'funerals'):
-        sacrament_record = next(
-            (
-                record
-                for record in data.get(source_type, [])
-                if record.get('id') == source.get('id')
-            ),
-            None,
-        )
-        if not sacrament_record:
-            return False
-        sacrament_record['stipendPaid'] = True
-        sacrament_record['stipendPaidAt'] = today_iso()
-        return True
-    if source_type == 'firstCommunion':
-        group = next(
-            (
-                group_record
-                for group_record in data.get('firstCommunion', [])
-                if group_record.get('id') == source.get('id')
-            ),
-            None,
-        )
-        if not group:
-            return False
-        group['groupFeePaid'] = True
-        group['groupFeePaidAt'] = today_iso()
-        return True
-    if source_type == 'confirmations':
-        group = next(
-            (
-                group_record
-                for group_record in data.get('confirmations', [])
-                if group_record.get('id') == source.get('id')
-            ),
-            None,
-        )
-        if not group:
-            return False
-        group['groupFeePaid'] = True
-        group['groupFeePaidAt'] = today_iso()
-        return True
-    if source_type == 'parishDebts':
-        parish_debt = next(
-            (
-                debt_record
-                for debt_record in data.get('parishDebts', [])
-                if debt_record.get('id') == source.get('id')
-            ),
-            None,
-        )
-        if not parish_debt:
-            return False
-        parish_debt['paid'] = True
-        parish_debt['paidAt'] = today_iso()
-        return True
-    return False
+    source_handlers = {
+        'contribution': _mark_contribution_paid,
+        'intention': _mark_intention_paid,
+        'baptisms': _mark_sacrament_paid,
+        'weddings': _mark_sacrament_paid,
+        'funerals': _mark_sacrament_paid,
+        'firstCommunion': _mark_formation_paid,
+        'confirmations': _mark_formation_paid,
+        'parishDebts': _mark_parish_debt_paid,
+    }
+    source_handler = source_handlers.get(source_type)
+    return source_handler(data, source) if source_handler else False
 
 
 def parse_debt_source(raw: str) -> dict | None:

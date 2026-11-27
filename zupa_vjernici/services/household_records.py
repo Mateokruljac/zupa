@@ -9,9 +9,6 @@ kućanstva. Relatives su ista tablica s `lives_in_household=False`.
 """
 from __future__ import annotations
 
-from datetime import date
-from decimal import Decimal, InvalidOperation
-
 from core.models import OPEN_ENDED_VALID_TO, close_current_scd2_rows, upsert_current_scd2
 from core.utils import (
     _decimal_amount as decimal_amount,
@@ -353,6 +350,89 @@ def _upsert_membership(
     return membership
 
 
+def _matching_spouse_membership(
+    household: Household,
+    full_name: str,
+) -> HouseholdMembership | None:
+    normalized_name = full_name.casefold()
+    memberships = HouseholdMembership.current.filter(
+        household=household,
+    ).select_related('person')
+    for membership in memberships:
+        display_name = _display_name(membership).casefold()
+        first_display_name = display_name.split()[0] if display_name else ''
+        if normalized_name in {display_name, first_display_name}:
+            return membership
+        if membership.person_id:
+            given_names = membership.person.given_names.casefold()
+            if normalized_name == given_names or normalized_name.startswith(
+                given_names
+            ):
+                return membership
+    return None
+
+
+def _spouse_sacrament_labels(spouse_record: dict) -> list[str] | None:
+    sacrament_labels = []
+    if spouse_record.get('baptismDate'):
+        sacrament_labels.append('krštenje')
+    if spouse_record.get('weddingChurch') or spouse_record.get('weddingCivil'):
+        sacrament_labels.append('vjenčanje')
+    return sacrament_labels or None
+
+
+def _update_spouse_sacramental_events(
+    household: Household,
+    membership: HouseholdMembership,
+    spouse_record: dict,
+) -> None:
+    person = membership.person
+    if not person:
+        return
+    from sakramenti.services.family_card_sacraments import (
+        family_card_public_identifier,
+    )
+
+    def family_card_event(event_type: str):
+        return SacramentalEvent.objects.filter(
+            parish=household.parish,
+            event_type=event_type,
+            public_identifier=family_card_public_identifier(
+                person.pk,
+                event_type,
+            ),
+        ).first()
+
+    if spouse_record.get('baptismDate'):
+        baptism_event = family_card_event(
+            SacramentalEvent.EventType.BAPTISM
+        )
+        if baptism_event:
+            baptism_event.event_date = parse_iso_date(
+                spouse_record.get('baptismDate')
+            )
+            baptism_event.place_name = str(
+                spouse_record.get('baptismPlace') or ''
+            )[:200]
+            baptism_event.save(
+                update_fields=['event_date', 'place_name', 'updated_at']
+            )
+
+    wedding_place = (
+        spouse_record.get('weddingChurch')
+        or spouse_record.get('weddingCivil')
+    )
+    if wedding_place:
+        marriage_event = family_card_event(
+            SacramentalEvent.EventType.MARRIAGE
+        )
+        if marriage_event:
+            marriage_event.place_name = str(wedding_place)[:200]
+            marriage_event.save(
+                update_fields=['place_name', 'updated_at']
+            )
+
+
 @with_tenant_schema
 def _apply_spouse_record(
     household: Household,
@@ -365,19 +445,7 @@ def _apply_spouse_record(
     full_name = str(spouse_record.get('name') or '').strip()
     if not full_name:
         return
-    matching = None
-    for membership in HouseholdMembership.current.filter(
-        household=household,
-    ).select_related('person'):
-        display = _display_name(membership).casefold()
-        if full_name.casefold() in {display, display.split()[0] if display else ''}:
-            matching = membership
-            break
-        if membership.person_id:
-            given = membership.person.given_names.casefold()
-            if full_name.casefold() == given or full_name.casefold().startswith(given):
-                matching = membership
-                break
+    matching = _matching_spouse_membership(household, full_name)
     public_identifier = (
         matching.public_identifier if matching else f'spouse-{spouse_side}'
     )
@@ -385,13 +453,6 @@ def _apply_spouse_record(
     relation = matching.role if matching else (
         'muž' if spouse_side == HouseholdMembership.SpouseSide.HUSBAND else 'žena'
     )
-    baptism_labels = ['krštenje'] if spouse_record.get('baptismDate') else None
-    extra_labels = []
-    if spouse_record.get('weddingChurch') or spouse_record.get('weddingCivil'):
-        extra_labels.append('vjenčanje')
-    sacrament_labels = None
-    if baptism_labels or extra_labels:
-        sacrament_labels = [*(baptism_labels or []), *extra_labels]
     membership = _upsert_membership(
         household,
         public_identifier=public_identifier,
@@ -404,63 +465,25 @@ def _apply_spouse_record(
         pastoral_roles=matching.pastoral_roles if matching else [],
         spouse_side=spouse_side,
         place_of_birth=str(spouse_record.get('birthPlace') or ''),
-        sacrament_labels=sacrament_labels,
+        sacrament_labels=_spouse_sacrament_labels(spouse_record),
         is_head=spouse_side == HouseholdMembership.SpouseSide.HUSBAND,
     )
-    person = membership.person
-    if person and spouse_record.get('baptismDate'):
-        from sakramenti.services.family_card_sacraments import (
-            family_card_public_identifier,
-        )
-        event = (
-            SacramentalEvent.objects.filter(
-                parish=household.parish,
-                event_type=SacramentalEvent.EventType.BAPTISM,
-                public_identifier=family_card_public_identifier(
-                    person.pk, SacramentalEvent.EventType.BAPTISM,
-                ),
-            ).first()
-        )
-        if event:
-            event.event_date = parse_iso_date(spouse_record.get('baptismDate'))
-            event.place_name = str(spouse_record.get('baptismPlace') or '')[:200]
-            event.save(update_fields=['event_date', 'place_name', 'updated_at'])
-    if person and (spouse_record.get('weddingChurch') or spouse_record.get('weddingCivil')):
-        from sakramenti.services.family_card_sacraments import (
-            family_card_public_identifier,
-        )
-        event = (
-            SacramentalEvent.objects.filter(
-                parish=household.parish,
-                event_type=SacramentalEvent.EventType.MARRIAGE,
-                public_identifier=family_card_public_identifier(
-                    person.pk, SacramentalEvent.EventType.MARRIAGE,
-                ),
-            ).first()
-        )
-        if event:
-            event.place_name = str(
-                spouse_record.get('weddingChurch')
-                or spouse_record.get('weddingCivil')
-                or ''
-            )[:200]
-            event.save(update_fields=['place_name', 'updated_at'])
+    _update_spouse_sacramental_events(household, membership, spouse_record)
 
 
-@with_tenant_schema
-def sync_household_nested_records(household: Household, record: dict) -> None:
-    """Sinkronizira članove, rodbinu, bračni karton i lukno s UI dictom.
+def _list_records(record: dict, field_name: str) -> list:
+    records = record.get(field_name)
+    return records if isinstance(records, list) else []
 
-    Članstva kojih više nema u dictu se zatvaraju (SCD2), ne brišu.
-    Lukno ostaje FCTA i i dalje se briše ako nestane iz kartona.
-    """
+
+def _sync_household_members(household: Household, record: dict) -> set[str]:
     keep_identifiers = set()
-    members = record.get('members') if isinstance(record.get('members'), list) else []
-    for index, member_record in enumerate(members):
+    for index, member_record in enumerate(_list_records(record, 'members')):
         if not isinstance(member_record, dict):
             continue
         public_identifier = str(
-            member_record.get('id') or f'm-{household.public_identifier}-{index + 1}'
+            member_record.get('id')
+            or f'm-{household.public_identifier}-{index + 1}'
         )
         keep_identifiers.add(public_identifier)
         _upsert_membership(
@@ -473,20 +496,28 @@ def sync_household_nested_records(household: Household, record: dict) -> None:
             notes=str(member_record.get('notes') or ''),
             sort_order=index,
             lives_in_household=True,
-            pastoral_roles=member_record.get('roles')
-            if isinstance(member_record.get('roles'), list)
-            else [],
-            sacrament_labels=member_record.get('sacraments')
-            if isinstance(member_record.get('sacraments'), list)
-            else [],
+            pastoral_roles=(
+                member_record.get('roles')
+                if isinstance(member_record.get('roles'), list)
+                else []
+            ),
+            sacrament_labels=(
+                member_record.get('sacraments')
+                if isinstance(member_record.get('sacraments'), list)
+                else []
+            ),
         )
+    return keep_identifiers
 
-    relatives = (
-        record.get('relatives')
-        if isinstance(record.get('relatives'), list)
-        else []
-    )
-    for index, relative_record in enumerate(relatives):
+
+def _sync_household_relatives(
+    household: Household,
+    record: dict,
+) -> set[str]:
+    keep_identifiers = set()
+    for index, relative_record in enumerate(
+        _list_records(record, 'relatives')
+    ):
         if not isinstance(relative_record, dict):
             continue
         public_identifier = str(
@@ -504,6 +535,72 @@ def sync_household_nested_records(household: Household, record: dict) -> None:
             sort_order=1000 + index,
             lives_in_household=False,
         )
+    return keep_identifiers
+
+
+def _contribution_defaults(contribution_record: dict) -> dict:
+    year_raw = contribution_record.get('year')
+    try:
+        year_value = int(year_raw) if year_raw not in (None, '') else 0
+    except (TypeError, ValueError):
+        year_value = 0
+    category = str(
+        contribution_record.get('category')
+        or HouseholdContribution.CATEGORY_LUKNO
+    )
+    if category not in dict(HouseholdContribution.CATEGORY_CHOICES):
+        category = HouseholdContribution.CATEGORY_LUKNO
+    return {
+        'year': year_value,
+        'category': category,
+        'lukno_paid': bool(contribution_record.get('luknoPaid')),
+        'lukno_amount': decimal_amount(
+            contribution_record.get('luknoAmount')
+        ),
+        'lukno_paid_at': parse_iso_date(
+            contribution_record.get('luknoPaidAt')
+        ),
+        'church_donation': decimal_amount(
+            contribution_record.get('churchDonation')
+        ),
+        'donation_date': parse_iso_date(
+            contribution_record.get('donationDate')
+        ),
+        'notes': str(contribution_record.get('notes') or ''),
+    }
+
+
+def _sync_household_contributions(household: Household, record: dict) -> None:
+    keep_identifiers = set()
+    for index, contribution_record in enumerate(
+        _list_records(record, 'contributions')
+    ):
+        if not isinstance(contribution_record, dict):
+            continue
+        public_identifier = str(
+            contribution_record.get('id')
+            or f'yc-{household.public_identifier}-{index + 1}'
+        )
+        keep_identifiers.add(public_identifier)
+        HouseholdContribution.objects.update_or_create(
+            household=household,
+            public_identifier=public_identifier,
+            defaults=_contribution_defaults(contribution_record),
+        )
+    household.contributions.exclude(
+        public_identifier__in=keep_identifiers,
+    ).delete()
+
+
+@with_tenant_schema
+def sync_household_nested_records(household: Household, record: dict) -> None:
+    """Sinkronizira članove, rodbinu, bračni karton i lukno s UI dictom.
+
+    Članstva kojih više nema u dictu se zatvaraju (SCD2), ne brišu.
+    Lukno ostaje FCTA i i dalje se briše ako nestane iz kartona.
+    """
+    keep_identifiers = _sync_household_members(household, record)
+    keep_identifiers.update(_sync_household_relatives(household, record))
 
     _apply_spouse_record(
         household,
@@ -521,57 +618,7 @@ def sync_household_nested_records(household: Household, record: dict) -> None:
     close_current_scd2_rows(
         household.memberships.exclude(public_identifier__in=keep_identifiers),
     )
-
-    contributions = (
-        record.get('contributions')
-        if isinstance(record.get('contributions'), list)
-        else []
-    )
-    keep_contributions = set()
-    for index, contribution_record in enumerate(contributions):
-        if not isinstance(contribution_record, dict):
-            continue
-        public_identifier = str(
-            contribution_record.get('id')
-            or f'yc-{household.public_identifier}-{index + 1}'
-        )
-        keep_contributions.add(public_identifier)
-        year_raw = contribution_record.get('year')
-        try:
-            year_value = int(year_raw) if year_raw not in (None, '') else 0
-        except (TypeError, ValueError):
-            year_value = 0
-        category = str(
-            contribution_record.get('category')
-            or HouseholdContribution.CATEGORY_LUKNO
-        )
-        if category not in dict(HouseholdContribution.CATEGORY_CHOICES):
-            category = HouseholdContribution.CATEGORY_LUKNO
-        HouseholdContribution.objects.update_or_create(
-            household=household,
-            public_identifier=public_identifier,
-            defaults={
-                'year': year_value,
-                'category': category,
-                'lukno_paid': bool(contribution_record.get('luknoPaid')),
-                'lukno_amount': decimal_amount(
-                    contribution_record.get('luknoAmount')
-                ),
-                'lukno_paid_at': parse_iso_date(
-                    contribution_record.get('luknoPaidAt')
-                ),
-                'church_donation': decimal_amount(
-                    contribution_record.get('churchDonation')
-                ),
-                'donation_date': parse_iso_date(
-                    contribution_record.get('donationDate')
-                ),
-                'notes': str(contribution_record.get('notes') or ''),
-            },
-        )
-    household.contributions.exclude(
-        public_identifier__in=keep_contributions,
-    ).delete()
+    _sync_household_contributions(household, record)
 
 
 def visit_as_legacy_record(visit: PastoralVisit) -> dict:

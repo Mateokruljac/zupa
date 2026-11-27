@@ -2,7 +2,6 @@ from pathlib import Path
 
 import environ
 
-from .admin_sidebar import ADMIN_REORDER
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 environment = environ.Env()
@@ -24,6 +23,7 @@ SHARED_APPS = [
     'admin_interface',
     'colorfield',
     'django_jsonform',
+    'import_export',
     'django.contrib.admin',
     'django.contrib.sessions',
     'django.contrib.messages',

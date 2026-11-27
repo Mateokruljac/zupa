@@ -9,7 +9,6 @@ Nove poslovne kolone ne smiju ići u `payload`.
 from __future__ import annotations
 
 import copy
-import uuid
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
@@ -290,19 +289,8 @@ def save_financial_collections(parish: Parish, parish_data: dict) -> None:
         parish.save(update_fields=['updated_at'])
 
 
-@with_tenant_schema
-def load_operational_collections(parish: Parish) -> dict:
-    """Sastavi legacy parish_data dict isključivo iz ORM-a."""
-    parish_data: dict = {}
-
-    parish_data['streets'] = [
-        street_as_legacy_record(street)
-        for street in Street.current.filter(parish=parish).order_by(
-            'sort_order',
-            'name',
-        )
-    ]
-    parish_data['families'] = [
+def _load_parish_community_collections(parish: Parish) -> dict:
+    families = [
         household_as_legacy_record(household)
         for household in Household.current.filter(parish=parish)
         .prefetch_related(
@@ -316,96 +304,10 @@ def load_operational_collections(parish: Parish) -> dict:
         )
         .order_by('surname', 'public_identifier')
     ]
-    parish_data['visits'] = [
-        visit_as_legacy_record(visit)
-        for visit in PastoralVisit.objects.filter(parish=parish).order_by(
-            'scheduled_on',
-            'public_identifier',
-        )
-    ]
-
-    parish_data['tasks'] = [
-        office_task_as_legacy_record(task)
-        for task in OfficeTask.objects.filter(parish=parish)
-    ]
-    parish_data['events'] = [
-        calendar_event_as_legacy_record(event)
-        for event in ParishCalendarEvent.objects.filter(parish=parish)
-    ]
-    parish_data['publicSubmissions'] = [
-        public_submission_as_legacy_record(submission)
-        for submission in PublicSubmission.objects.filter(parish=parish)
-    ]
-    parish_data['announcements'] = [
-        announcement_as_legacy_record(announcement)
-        for announcement in Announcement.objects.filter(parish=parish)
-    ]
-    parish_data['docBindings'] = _payloads_from_queryset(
-        DocumentBinding.objects.filter(parish=parish)
-    )
-
-    parish_data['pastoralCouncil'] = {}
-    parish_data['economicCouncil'] = {}
-    councils = (
-        Council.objects.filter(parish=parish)
-        .prefetch_related(
-            Prefetch(
-                'memberships',
-                queryset=CouncilMembership.current.select_related('person'),
-            ),
-        )
-    )
-    for council in councils:
-        payload = council_as_legacy_record(council)
-        if council.council_type == Council.CouncilType.PASTORAL:
-            parish_data['pastoralCouncil'] = payload
-        elif council.council_type == Council.CouncilType.ECONOMIC:
-            parish_data['economicCouncil'] = payload
-    founding_decree = ParishFoundingDecree.objects.filter(parish=parish).first()
-    parish_data['parishDecree'] = decree_as_legacy_record(founding_decree)
-
-    parish_data['parishDebts'] = [
-        parish_debt_as_legacy_record(debt)
-        for debt in ParishDebt.objects.filter(parish=parish)
-    ]
-    parish_data['invoices'] = [
-        invoice_as_legacy_record(invoice)
-        for invoice in Invoice.objects.filter(parish=parish)
-    ]
-    parish_data['cashbook'] = [
-        cashbook_as_legacy_record(entry)
-        for entry in CashbookEntry.objects.filter(parish=parish)
-    ]
-    finance_settings = FinanceSettings.objects.filter(parish=parish).first()
-    parish_data['luknoDefaultAmount'] = float(
-        finance_settings.lukno_default_amount
-        if finance_settings is not None
-        else 0
-    )
-
-    parish_data['intentions'] = [
-        mass_intention_as_legacy_record(intention)
-        for intention in MassIntention.objects.all()
-    ]
-    parish_data['massSchedule'] = [
-        mass_schedule_slot_as_legacy_record(slot)
-        for slot in MassScheduleSlot.objects.all()
-    ]
-    parish_data['massExceptions'] = [
-        mass_exception_as_legacy_record(exception)
-        for exception in MassException.objects.all()
-    ]
-
-    parish_data['zupniListicIssues'] = [
-        bulletin_issue_as_legacy_record(issue)
-        for issue in BulletinIssue.objects.all()
-    ]
-
-    # Izvedeno polje — nikad se ne sprema u ORM.
-    parish_data['parishioners'] = []
-    for family in parish_data['families']:
+    parishioners = []
+    for family in families:
         for family_member in family.get('members') or []:
-            parish_data['parishioners'].append({
+            parishioners.append({
                 'id': family_member.get('id'),
                 'family': family.get('surname', ''),
                 'name': family_member.get('name', ''),
@@ -418,199 +320,283 @@ def load_operational_collections(parish: Parish) -> dict:
                 ),
                 'roles': family_member.get('roles') or [],
             })
+    return {
+        'streets': [
+            street_as_legacy_record(street)
+            for street in Street.current.filter(parish=parish).order_by(
+                'sort_order',
+                'name',
+            )
+        ],
+        'families': families,
+        'visits': [
+            visit_as_legacy_record(visit)
+            for visit in PastoralVisit.objects.filter(parish=parish).order_by(
+                'scheduled_on',
+                'public_identifier',
+            )
+        ],
+        'parishioners': parishioners,
+    }
 
-    return parish_data
+
+def _load_office_collections(parish: Parish) -> dict:
+    office_data = {
+        'tasks': [
+            office_task_as_legacy_record(task)
+            for task in OfficeTask.objects.filter(parish=parish)
+        ],
+        'events': [
+            calendar_event_as_legacy_record(event)
+            for event in ParishCalendarEvent.objects.filter(parish=parish)
+        ],
+        'publicSubmissions': [
+            public_submission_as_legacy_record(submission)
+            for submission in PublicSubmission.objects.filter(parish=parish)
+        ],
+        'announcements': [
+            announcement_as_legacy_record(announcement)
+            for announcement in Announcement.objects.filter(parish=parish)
+        ],
+        'docBindings': _payloads_from_queryset(
+            DocumentBinding.objects.filter(parish=parish)
+        ),
+        'pastoralCouncil': {},
+        'economicCouncil': {},
+    }
+    councils = Council.objects.filter(parish=parish).prefetch_related(
+        Prefetch(
+            'memberships',
+            queryset=CouncilMembership.current.select_related('person'),
+        ),
+    )
+    for council in councils:
+        payload = council_as_legacy_record(council)
+        if council.council_type == Council.CouncilType.PASTORAL:
+            office_data['pastoralCouncil'] = payload
+        elif council.council_type == Council.CouncilType.ECONOMIC:
+            office_data['economicCouncil'] = payload
+    founding_decree = ParishFoundingDecree.objects.filter(
+        parish=parish
+    ).first()
+    office_data['parishDecree'] = decree_as_legacy_record(founding_decree)
+    return office_data
+
+
+def _load_financial_collections(parish: Parish) -> dict:
+    finance_settings = FinanceSettings.objects.filter(parish=parish).first()
+    return {
+        'parishDebts': [
+            parish_debt_as_legacy_record(debt)
+            for debt in ParishDebt.objects.filter(parish=parish)
+        ],
+        'invoices': [
+            invoice_as_legacy_record(invoice)
+            for invoice in Invoice.objects.filter(parish=parish)
+        ],
+        'cashbook': [
+            cashbook_as_legacy_record(entry)
+            for entry in CashbookEntry.objects.filter(parish=parish)
+        ],
+        'luknoDefaultAmount': float(
+            finance_settings.lukno_default_amount
+            if finance_settings is not None
+            else 0
+        ),
+    }
+
+
+def _load_liturgical_collections() -> dict:
+    return {
+        'intentions': [
+            mass_intention_as_legacy_record(intention)
+            for intention in MassIntention.objects.all()
+        ],
+        'massSchedule': [
+            mass_schedule_slot_as_legacy_record(slot)
+            for slot in MassScheduleSlot.objects.all()
+        ],
+        'massExceptions': [
+            mass_exception_as_legacy_record(exception)
+            for exception in MassException.objects.all()
+        ],
+        'zupniListicIssues': [
+            bulletin_issue_as_legacy_record(issue)
+            for issue in BulletinIssue.objects.all()
+        ],
+    }
+
+
+@with_tenant_schema
+def load_operational_collections(parish: Parish) -> dict:
+    """Sastavi legacy parish_data dict isključivo iz ORM-a."""
+    return {
+        **_load_parish_community_collections(parish),
+        **_load_office_collections(parish),
+        **_load_financial_collections(parish),
+        **_load_liturgical_collections(),
+    }
+
+
+def _save_streets(parish: Parish, parish_data: dict) -> dict[str, Street]:
+    keep_streets = set()
+    for index, record in enumerate(parish_data.get('streets') or []):
+        if not isinstance(record, dict):
+            continue
+        public_identifier = _record_identifier(record, 'st', index)
+        payload = copy.deepcopy(record)
+        payload.setdefault('id', public_identifier)
+        keep_streets.add(public_identifier)
+        upsert_current_street(
+            parish,
+            public_identifier,
+            street_field_defaults_from_legacy(payload),
+        )
+    close_current_scd2_rows(
+        Street.objects.filter(parish=parish).exclude(
+            public_identifier__in=keep_streets,
+        ),
+    )
+    return {
+        street.public_identifier: street
+        for street in Street.current.filter(parish=parish)
+    }
+
+
+def _save_households(
+    parish: Parish,
+    parish_data: dict,
+    street_by_public_id: dict[str, Street],
+) -> dict[str, Household]:
+    keep_families = set()
+    for index, record in enumerate(parish_data.get('families') or []):
+        if not isinstance(record, dict):
+            continue
+        public_identifier = _record_identifier(record, 'f', index)
+        payload = copy.deepcopy(record)
+        payload.setdefault('id', public_identifier)
+        keep_families.add(public_identifier)
+        street_public_identifier = str(payload.get('streetId') or '')
+        household, _created = upsert_current_household(
+            parish,
+            public_identifier,
+            household_field_defaults_from_legacy(
+                payload,
+                street=street_by_public_id.get(street_public_identifier),
+            ),
+        )
+        sync_household_nested_records(household, payload)
+
+    households_to_close = Household.current.filter(parish=parish).exclude(
+        public_identifier__in=keep_families,
+    )
+    for household in list(households_to_close):
+        sync_household_nested_records(
+            household,
+            {
+                'members': [],
+                'relatives': [],
+                'husband': None,
+                'wife': None,
+                'contributions': [],
+            },
+        )
+    close_current_scd2_rows(households_to_close)
+    return {
+        household.public_identifier: household
+        for household in Household.current.filter(parish=parish)
+    }
+
+
+def _save_visits(
+    parish: Parish,
+    parish_data: dict,
+    household_by_public_id: dict[str, Household],
+) -> None:
+    keep_visits = set()
+    for index, record in enumerate(parish_data.get('visits') or []):
+        if not isinstance(record, dict):
+            continue
+        public_identifier = _record_identifier(record, 'v', index)
+        payload = copy.deepcopy(record)
+        payload.setdefault('id', public_identifier)
+        keep_visits.add(public_identifier)
+        family_public_identifier = str(payload.get('familyId') or '')
+        PastoralVisit.objects.update_or_create(
+            parish=parish,
+            public_identifier=public_identifier,
+            defaults=visit_field_defaults_from_legacy(
+                payload,
+                household=household_by_public_id.get(family_public_identifier),
+            ),
+        )
+    PastoralVisit.objects.filter(parish=parish).exclude(
+        public_identifier__in=keep_visits,
+    ).delete()
+
+
+def _save_office_collections(parish: Parish, parish_data: dict) -> None:
+    collection_savers = (
+        (
+            'tasks', OfficeTask, 't',
+            office_task_field_defaults_from_legacy,
+        ),
+        (
+            'events', ParishCalendarEvent, 'e',
+            calendar_event_field_defaults_from_legacy,
+        ),
+        (
+            'publicSubmissions', PublicSubmission, 'ps',
+            public_submission_field_defaults_from_legacy,
+        ),
+        (
+            'announcements', Announcement, 'ann',
+            announcement_field_defaults_from_legacy,
+        ),
+    )
+    for data_key, model, id_prefix, defaults_from_legacy in collection_savers:
+        _replace_typed_collection(
+            model,
+            parish,
+            parish_data.get(data_key),
+            id_prefix=id_prefix,
+            defaults_from_legacy=defaults_from_legacy,
+        )
+    _replace_list_collection(
+        DocumentBinding,
+        parish,
+        parish_data.get('docBindings'),
+        id_prefix='db',
+    )
+    sync_council_from_legacy(
+        parish,
+        Council.CouncilType.PASTORAL,
+        parish_data.get('pastoralCouncil'),
+    )
+    sync_council_from_legacy(
+        parish,
+        Council.CouncilType.ECONOMIC,
+        parish_data.get('economicCouncil'),
+    )
+    sync_founding_decree_from_legacy(
+        parish,
+        parish_data.get('parishDecree'),
+    )
 
 
 @with_tenant_schema
 def save_operational_collections(parish: Parish, parish_data: dict) -> None:
     """Upsert svih ORM-backed kolekcija iz legacy dicta."""
     with transaction.atomic():
-        # Streets
-        street_rows = list(parish_data.get('streets') or [])
-        keep_streets = set()
-        for index, record in enumerate(street_rows):
-            if not isinstance(record, dict):
-                continue
-            public_identifier = _record_identifier(record, 'st', index)
-            payload = copy.deepcopy(record)
-            payload.setdefault('id', public_identifier)
-            keep_streets.add(public_identifier)
-            upsert_current_street(
-                parish,
-                public_identifier,
-                street_field_defaults_from_legacy(payload),
-            )
-        close_current_scd2_rows(
-            Street.objects.filter(parish=parish).exclude(
-                public_identifier__in=keep_streets,
-            ),
-        )
-
-        street_by_public_id = {
-            street.public_identifier: street
-            for street in Street.current.filter(parish=parish)
-        }
-
-        # Families / households
-        family_rows = list(parish_data.get('families') or [])
-        keep_families = set()
-        for index, record in enumerate(family_rows):
-            if not isinstance(record, dict):
-                continue
-            public_identifier = _record_identifier(record, 'f', index)
-            payload = copy.deepcopy(record)
-            payload.setdefault('id', public_identifier)
-            keep_families.add(public_identifier)
-            street_public_identifier = str(payload.get('streetId') or '')
-            household, _created = upsert_current_household(
-                parish,
-                public_identifier,
-                household_field_defaults_from_legacy(
-                    payload,
-                    street=street_by_public_id.get(street_public_identifier),
-                ),
-            )
-            sync_household_nested_records(household, payload)
-        households_to_close = Household.current.filter(parish=parish).exclude(
-            public_identifier__in=keep_families,
-        )
-        for household in list(households_to_close):
-            sync_household_nested_records(
-                household,
-                {
-                    'members': [],
-                    'relatives': [],
-                    'husband': None,
-                    'wife': None,
-                    'contributions': [],
-                },
-            )
-        close_current_scd2_rows(households_to_close)
-
-        household_by_public_id = {
-            household.public_identifier: household
-            for household in Household.current.filter(parish=parish)
-        }
-
-        visit_rows = list(parish_data.get('visits') or [])
-        keep_visits = set()
-        for index, record in enumerate(visit_rows):
-            if not isinstance(record, dict):
-                continue
-            public_identifier = _record_identifier(record, 'v', index)
-            payload = copy.deepcopy(record)
-            payload.setdefault('id', public_identifier)
-            keep_visits.add(public_identifier)
-            family_public_identifier = str(payload.get('familyId') or '')
-            PastoralVisit.objects.update_or_create(
-                parish=parish,
-                public_identifier=public_identifier,
-                defaults=visit_field_defaults_from_legacy(
-                    payload,
-                    household=household_by_public_id.get(family_public_identifier),
-                ),
-            )
-        PastoralVisit.objects.filter(parish=parish).exclude(
-            public_identifier__in=keep_visits,
-        ).delete()
-
-        task_rows = list(parish_data.get('tasks') or [])
-        keep_tasks = set()
-        for index, record in enumerate(task_rows):
-            if not isinstance(record, dict):
-                continue
-            public_identifier = _record_identifier(record, 't', index)
-            payload = copy.deepcopy(record)
-            payload.setdefault('id', public_identifier)
-            keep_tasks.add(public_identifier)
-            OfficeTask.objects.update_or_create(
-                parish=parish,
-                public_identifier=public_identifier,
-                defaults=office_task_field_defaults_from_legacy(payload),
-            )
-        OfficeTask.objects.filter(parish=parish).exclude(
-            public_identifier__in=keep_tasks,
-        ).delete()
-
-        event_rows = list(parish_data.get('events') or [])
-        keep_events = set()
-        for index, record in enumerate(event_rows):
-            if not isinstance(record, dict):
-                continue
-            public_identifier = _record_identifier(record, 'e', index)
-            payload = copy.deepcopy(record)
-            payload.setdefault('id', public_identifier)
-            keep_events.add(public_identifier)
-            ParishCalendarEvent.objects.update_or_create(
-                parish=parish,
-                public_identifier=public_identifier,
-                defaults=calendar_event_field_defaults_from_legacy(payload),
-            )
-        ParishCalendarEvent.objects.filter(parish=parish).exclude(
-            public_identifier__in=keep_events,
-        ).delete()
-
-        submission_rows = list(parish_data.get('publicSubmissions') or [])
-        keep_submissions = set()
-        for index, record in enumerate(submission_rows):
-            if not isinstance(record, dict):
-                continue
-            public_identifier = _record_identifier(record, 'ps', index)
-            payload = copy.deepcopy(record)
-            payload.setdefault('id', public_identifier)
-            keep_submissions.add(public_identifier)
-            PublicSubmission.objects.update_or_create(
-                parish=parish,
-                public_identifier=public_identifier,
-                defaults=public_submission_field_defaults_from_legacy(payload),
-            )
-        PublicSubmission.objects.filter(parish=parish).exclude(
-            public_identifier__in=keep_submissions,
-        ).delete()
-
-        announcement_rows = list(parish_data.get('announcements') or [])
-        keep_announcements = set()
-        for index, record in enumerate(announcement_rows):
-            if not isinstance(record, dict):
-                continue
-            public_identifier = _record_identifier(record, 'ann', index)
-            payload = copy.deepcopy(record)
-            payload.setdefault('id', public_identifier)
-            keep_announcements.add(public_identifier)
-            Announcement.objects.update_or_create(
-                parish=parish,
-                public_identifier=public_identifier,
-                defaults=announcement_field_defaults_from_legacy(payload),
-            )
-        Announcement.objects.filter(parish=parish).exclude(
-            public_identifier__in=keep_announcements,
-        ).delete()
-
-        _replace_list_collection(
-            DocumentBinding,
+        street_by_public_id = _save_streets(parish, parish_data)
+        household_by_public_id = _save_households(
             parish,
-            parish_data.get('docBindings'),
-            id_prefix='db',
+            parish_data,
+            street_by_public_id,
         )
-
-        sync_council_from_legacy(
-            parish,
-            Council.CouncilType.PASTORAL,
-            parish_data.get('pastoralCouncil'),
-        )
-        sync_council_from_legacy(
-            parish,
-            Council.CouncilType.ECONOMIC,
-            parish_data.get('economicCouncil'),
-        )
-        sync_founding_decree_from_legacy(
-            parish,
-            parish_data.get('parishDecree'),
-        )
-
+        _save_visits(parish, parish_data, household_by_public_id)
+        _save_office_collections(parish, parish_data)
         _save_financial_collections(parish, parish_data)
-
         _save_liturgical_collections(parish, parish_data)
 
 

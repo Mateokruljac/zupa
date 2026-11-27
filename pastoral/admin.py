@@ -1,6 +1,7 @@
 import json
 
 from django import forms
+from django.apps import apps
 from django.contrib import admin
 from django.contrib.auth.forms import ReadOnlyPasswordHashField
 from django.contrib.auth.password_validation import validate_password
@@ -8,6 +9,7 @@ from django.core.exceptions import ValidationError
 from django.utils.html import format_html
 
 from admin_interface.models import Theme
+from core.admin_imports import enable_app_model_import_export
 
 from pastoral.admin_mixins import ParishTechnicalAdminMixin
 from django_multitenant.schema import with_tenant_schema
@@ -158,3 +160,9 @@ class UserAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return bool(request.user.is_active and request.user.is_superuser)
+
+
+enable_app_model_import_export(
+    *apps.get_app_config('pastoral').get_models(),
+    User,
+)

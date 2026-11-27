@@ -1,0 +1,368 @@
+{% extends "admin/import_export/import.html" %}
+{% load i18n admin_urls static %}
+
+{% block extrastyle %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'import_export/model_mapping_import.css' %}">
+{% endblock %}
+
+{% block import_form %}
+<form action="" method="post" enctype="multipart/form-data" id="model-import-form">
+  {% csrf_token %}
+  <fieldset class="module aligned" data-inspect-url="{{ inspect_url }}" id="model-import-fields">
+    <div class="form-row model-import-upload-row">
+      {{ form.import_file.errors }}
+      {{ form.import_file.label_tag }}
+      {{ form.import_file }}
+      <p class="help">CSV, XLS, XLSX, JSON ili XML.</p>
+    </div>
+
+    {% for field in form.visible_fields %}
+      {% if field.name == "encoding" or field.name == "column_separator" or field.name == "header" or field.name == "root" %}
+      <div class="form-row model-import-setting" data-setting="{{ field.name }}" hidden>
+        {{ field.errors }}{{ field.label_tag }}{{ field }}
+        {% if field.help_text %}<p class="help">{{ field.help_text|safe }}</p>{% endif %}
+      </div>
+      {% endif %}
+    {% endfor %}
+
+    {{ form.mapping.errors }}
+    {{ form.non_field_errors }}
+    <p id="model-import-status" role="status" aria-live="polite"></p>
+
+    <button type="button" id="model-import-preview-button" hidden disabled>
+      {% trans "Prikaži tablicu" %}
+    </button>
+
+    <p class="submit-row" id="model-import-submit-row" hidden>
+      <button type="submit" class="default" id="model-import-submit" disabled>
+        {% trans "Provjeri uvoz" %}
+      </button>
+    </p>
+
+    <div id="model-import-preview" hidden>
+      <table class="import-preview">
+        <thead><tr id="model-import-preview-headers"></tr></thead>
+        <tbody id="model-import-preview-rows"></tbody>
+      </table>
+    </div>
+
+    <div id="model-import-mapping" hidden>
+      {% for import_field in import_fields %}
+        <div
+          class="form-row model-import-mapping-row"
+          data-target-field="{{ import_field.name }}"
+          data-field-label="{{ import_field.label }}"
+          data-field-aliases="{{ import_field.aliases|join:'|' }}"
+          data-default-value="{{ import_field.default_value }}"
+        >
+          <div class="model-import-mapping-grid">
+            <div class="form-row">
+              <label>
+                {{ import_field.label }}
+                {% if import_field.required %}<strong title="Obavezno">*</strong>{% endif %}
+              </label>
+              <p class="help"><code>{{ import_field.name }}</code></p>
+            </div>
+            <div class="form-row">
+              <label>{% trans "Način unosa" %}</label>
+              <select class="model-import-source">
+                <option value="ignore">— {% trans "ne uvozi" %} —</option>
+                <option value="mapping">{% trans "Mapirati iz datoteke" %}</option>
+                <option value="constant">{% trans "Fiksna vrijednost" %}</option>
+              </select>
+            </div>
+            <div class="form-row model-import-value" hidden>
+              <label>{% trans "Vrijednost iz datoteke" %}</label>
+              <div>
+                <select class="model-import-column" aria-label="{% trans 'Umetni stupac' %}">
+                  <option value="">— {% trans "umetni stupac" %} —</option>
+                </select>
+                <input
+                  class="model-import-expression vTextField"
+                  type="text"
+                  placeholder="&#123;&#123;Naziv stupca&#125;&#125;"
+                >
+              </div>
+              {% if import_field.lookup_fields %}
+                <p class="help">
+                  <label>{% trans "Prepoznaj povezani zapis po" %}
+                  <select class="model-import-lookup">
+                    {% for lookup in import_field.lookup_fields %}
+                      <option value="{{ lookup.name }}"{% if lookup.name == import_field.default_lookup_field %} selected{% endif %}>{{ lookup.label }} ({{ lookup.name }})</option>
+                    {% endfor %}
+                  </select>
+                  </label>
+                </p>
+              {% endif %}
+              {% if import_field.help %}<p class="help">{{ import_field.help }}</p>{% endif %}
+            </div>
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+
+    {% for field in form.hidden_fields %}{{ field }}{% endfor %}
+  </fieldset>
+</form>
+
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  var form = document.getElementById("model-import-form");
+  var fieldset = document.getElementById("model-import-fields");
+  var upload = document.getElementById("id_import_file");
+  var status = document.getElementById("model-import-status");
+  var previewButton = document.getElementById("model-import-preview-button");
+  var previewPanel = document.getElementById("model-import-preview");
+  var mappingPanel = document.getElementById("model-import-mapping");
+  var submitRow = document.getElementById("model-import-submit-row");
+  var submitButton = document.getElementById("model-import-submit");
+  var previewHeaders = document.getElementById("model-import-preview-headers");
+  var previewRows = document.getElementById("model-import-preview-rows");
+  var fileTypeInput = document.getElementById("id_file_type");
+  var sourceColumnsInput = document.getElementById("id_source_columns");
+  var sourceSamplesInput = document.getElementById("id_source_samples");
+  var mappingInput = document.getElementById("id_mapping");
+  var rootSelect = document.getElementById("id_root");
+  var requestNumber = 0;
+  var previewRequested = false;
+
+  function input(name) { return document.getElementById("id_" + name); }
+  function normalized(value) {
+    return String(value || "").toLocaleLowerCase().replace(/[^a-z0-9čćđšž]+/g, "");
+  }
+  function placeholder(column) {
+    return "\u007b\u007b" + column + "\u007d\u007d";
+  }
+  function currentMapping() {
+    try { return JSON.parse(mappingInput.value || "{}").fields || {}; }
+    catch (error) { return {}; }
+  }
+  function fileSettings() {
+    return {
+      type: fileTypeInput.value,
+      encoding: input("encoding").value,
+      column_separator: input("column_separator").value || ";",
+      header: Number(input("header").value || 0),
+      root: rootSelect.value || "$"
+    };
+  }
+  function writeMapping() {
+    var fields = {};
+    document.querySelectorAll("[data-target-field]").forEach(function (row) {
+      var mode = row.querySelector(".model-import-source").value;
+      var expression = row.querySelector(".model-import-expression").value.trim();
+      if (mode !== "ignore" && expression) {
+        var configuration = {expression: expression};
+        var lookup = row.querySelector(".model-import-lookup");
+        if (lookup) configuration.lookup_field = lookup.value;
+        fields[row.dataset.targetField] = configuration;
+      }
+    });
+    var settings = fileSettings();
+    settings.batch_size = 1000;
+    mappingInput.value = JSON.stringify({file: settings, fields: fields});
+    submitButton.disabled = Object.keys(fields).length === 0;
+  }
+
+  function updateMappingRow(row) {
+    var mode = row.querySelector(".model-import-source").value;
+    var valuePanel = row.querySelector(".model-import-value");
+    var columnSelect = row.querySelector(".model-import-column");
+    valuePanel.hidden = mode === "ignore";
+    columnSelect.hidden = mode !== "mapping";
+    if (mode === "ignore") row.querySelector(".model-import-expression").value = "";
+    row.querySelector(".model-import-expression").placeholder = mode === "constant"
+      ? "Fiksna vrijednost za sve retke"
+      : "\u007b\u007bNaziv stupca\u007d\u007d ili \u007b\u007bIme\u007d\u007d \u007b\u007bPrezime\u007d\u007d";
+  }
+  function setSettingVisibility(fileType) {
+    var visible = {
+      CSV: ["encoding", "column_separator", "header"],
+      XLS: ["header"], XLSX: ["header"], JSON: ["root"], XML: ["root"]
+    }[fileType] || [];
+    document.querySelectorAll(".model-import-setting").forEach(function (row) {
+      row.hidden = visible.indexOf(row.dataset.setting) === -1;
+    });
+  }
+  function updateRoots(roots, selected) {
+    rootSelect.replaceChildren();
+    roots.forEach(function (root) {
+      var option = document.createElement("option");
+      option.value = root.value;
+      option.textContent = root.label;
+      rootSelect.appendChild(option);
+    });
+    if (selected) rootSelect.value = selected;
+  }
+  function displayPreview(columns, rows) {
+    previewHeaders.replaceChildren();
+    previewRows.replaceChildren();
+    columns.forEach(function (column) {
+      var cell = document.createElement("th"); cell.textContent = column;
+      previewHeaders.appendChild(cell);
+    });
+    rows.forEach(function (row) {
+      var tableRow = document.createElement("tr");
+      columns.forEach(function (_column, index) {
+        var cell = document.createElement("td");
+        cell.textContent = row[index] === undefined ? "" : row[index];
+        tableRow.appendChild(cell);
+      });
+      previewRows.appendChild(tableRow);
+    });
+    previewPanel.hidden = columns.length === 0;
+  }
+  function populateMappings(columns) {
+    var previous = currentMapping();
+    document.querySelectorAll("[data-target-field]").forEach(function (row) {
+      var mode = row.querySelector(".model-import-source");
+      var expression = row.querySelector(".model-import-expression");
+      var columnSelect = row.querySelector(".model-import-column");
+      columnSelect.replaceChildren();
+      var empty = document.createElement("option");
+      empty.value = ""; empty.textContent = "— umetni stupac —"; columnSelect.appendChild(empty);
+      columns.forEach(function (column) {
+        var option = document.createElement("option");
+        option.value = column; option.textContent = column; columnSelect.appendChild(option);
+      });
+      var configuration = previous[row.dataset.targetField];
+      if (typeof configuration === "string") {
+        configuration = {expression: "{{" + configuration + "}}"};
+      }
+      if (configuration && configuration.expression) {
+        expression.value = configuration.expression;
+        mode.value = configuration.expression.indexOf("{{") === -1 ? "constant" : "mapping";
+        var lookup = row.querySelector(".model-import-lookup");
+        if (lookup && configuration.lookup_field) lookup.value = configuration.lookup_field;
+      } else {
+        var candidates = [normalized(row.dataset.targetField), normalized(row.dataset.fieldLabel)];
+        String(row.dataset.fieldAliases || "").split("|").forEach(function (alias) {
+          if (alias) candidates.push(normalized(alias));
+        });
+        var selected = columns.find(function (column) {
+          return candidates.indexOf(normalized(column)) !== -1;
+        });
+        if (selected) {
+          mode.value = "mapping";
+          expression.value = placeholder(selected);
+        } else if (row.dataset.defaultValue !== "") {
+          mode.value = "constant";
+          expression.value = row.dataset.defaultValue;
+        }
+      }
+      updateMappingRow(row);
+      mode.addEventListener("change", function () { updateMappingRow(row); writeMapping(); });
+      expression.addEventListener("input", writeMapping);
+      columnSelect.addEventListener("change", function () {
+        if (!columnSelect.value) return;
+        var token = placeholder(columnSelect.value);
+        var start = expression.selectionStart === null ? expression.value.length : expression.selectionStart;
+        var end = expression.selectionEnd === null ? start : expression.selectionEnd;
+        expression.value = expression.value.slice(0, start) + token + expression.value.slice(end);
+        expression.focus();
+        expression.setSelectionRange(start + token.length, start + token.length);
+        columnSelect.value = "";
+        writeMapping();
+      });
+      var lookupSelect = row.querySelector(".model-import-lookup");
+      if (lookupSelect) lookupSelect.addEventListener("change", writeMapping);
+    });
+    mappingPanel.hidden = false;
+    submitRow.hidden = false;
+    writeMapping();
+  }
+  function resetPreview() {
+    previewPanel.hidden = true;
+    mappingPanel.hidden = true;
+    submitRow.hidden = true;
+    submitButton.disabled = true;
+    previewButton.hidden = true;
+    previewButton.disabled = true;
+    sourceColumnsInput.value = "[]";
+    sourceSamplesInput.value = "[]";
+  }
+  function inspectFile() {
+    var thisRequest = ++requestNumber;
+    if (!upload.files.length) { resetPreview(); status.textContent = ""; return; }
+    var extension = upload.files[0].name.split(".").pop().toLowerCase();
+    var types = {csv:"CSV", xls:"XLS", xlsx:"XLSX", json:"JSON", xml:"XML"};
+    var fileType = types[extension];
+    if (!fileType) {
+      resetPreview(); fileTypeInput.value = "";
+      status.textContent = "Nepodržana ekstenzija datoteke."; return;
+    }
+    fileTypeInput.value = fileType;
+    setSettingVisibility(fileType);
+    previewButton.hidden = false;
+    previewButton.disabled = true;
+    status.textContent = "Učitavanje stupaca…";
+    fetch(fieldset.dataset.inspectUrl, {
+      method: "POST", body: new FormData(form), credentials: "same-origin"
+    }).then(function (response) {
+      return response.json().then(function (payload) {
+        if (!response.ok) throw new Error(payload.error || "Datoteku nije moguće pročitati.");
+        return payload;
+      });
+    }).then(function (payload) {
+      if (thisRequest !== requestNumber) return;
+      fileTypeInput.value = payload.file_type;
+      setSettingVisibility(payload.file_type);
+      if (payload.settings.header !== undefined) input("header").value = payload.settings.header;
+      if (payload.settings.column_separator) input("column_separator").value = payload.settings.column_separator;
+      updateRoots(payload.roots, payload.settings.root);
+      sourceColumnsInput.value = JSON.stringify(payload.columns);
+      sourceSamplesInput.value = JSON.stringify(payload.sample_rows || []);
+      if (previewRequested) {
+        displayPreview(payload.columns, payload.sample_rows || []);
+        populateMappings(payload.columns);
+      }
+      previewButton.disabled = false;
+      status.textContent = previewRequested
+        ? "Tablica je ažurirana."
+        : "Odaberite postavke datoteke, zatim prikažite tablicu.";
+    }).catch(function (error) {
+      if (thisRequest !== requestNumber) return;
+      resetPreview(); status.textContent = error.message;
+    });
+  }
+
+  upload.addEventListener("change", function () {
+    previewRequested = false; resetPreview(); rootSelect.replaceChildren(); inspectFile();
+  });
+  previewButton.addEventListener("click", function () {
+    previewRequested = true; inspectFile();
+  });
+  ["encoding", "column_separator", "header", "root"].forEach(function (name) {
+    input(name).addEventListener("change", inspectFile);
+  });
+  form.addEventListener("submit", writeMapping);
+
+  var initialColumns = [];
+  try { initialColumns = JSON.parse(sourceColumnsInput.value || "[]"); } catch (error) {}
+  if (initialColumns.length) {
+    var initialRows = [];
+    try { initialRows = JSON.parse(sourceSamplesInput.value || "[]"); } catch (error) {}
+    setSettingVisibility(fileTypeInput.value);
+    displayPreview(initialColumns, initialRows);
+    populateMappings(initialColumns);
+    previewButton.hidden = false;
+    previewButton.disabled = false;
+    status.textContent = "Stupci su učitani. Dovršite mapiranje i pregledajte uvoz.";
+  }
+});
+</script>
+{% endblock %}
+
+{% block form_submit_button %}{% endblock %}
+
+{% block confirm_import_form %}
+<form action="{% url opts|admin_urlname:'process_import' %}" method="post">
+  {% csrf_token %}
+  {{ confirm_form.as_p }}
+  <p>{% trans "Pregledajte podatke. Potvrdom će se uvoz spremiti u bazu." %}</p>
+  <div class="submit-row">
+    <input type="submit" class="default" name="confirm" value="{% trans 'Spremi u bazu' %}">
+  </div>
+</form>
+{% endblock %}

@@ -17,11 +17,9 @@ from sakramenti.forms import (
     ConfirmationCandidateForm,
     ConfirmationGroupForm,
     ConfirmationYearCreateForm,
-    ConfirmationYearForm,
     FirstCommunionCandidateForm,
     FirstCommunionGroupForm,
     FirstCommunionYearCreateForm,
-    FirstCommunionYearForm,
     FuneralForm,
     WeddingForm,
 )
@@ -45,43 +43,86 @@ if TYPE_CHECKING:
     from pastoral.services.data import ParishDataService
 
 
-@with_tenant_schema
-def handle_sacrament_action(
+def _optional_date(calendar_date) -> str:
+    return calendar_date.isoformat() if calendar_date else ''
+
+
+def _baptism_payload(cleaned_data: dict) -> dict:
+    return {
+        'childName': cleaned_data['child_name'],
+        'birthDate': _optional_date(cleaned_data.get('birth_date')),
+        'baptismDate': _optional_date(cleaned_data.get('baptism_date')),
+        'parents': cleaned_data['parents'],
+        'godparents': cleaned_data.get('godparents') or '',
+        'godparentCertReceived': cleaned_data.get(
+            'godparent_certificate_received',
+            False,
+        ),
+        'celebrant': cleaned_data.get('celebrant') or '',
+        'registryNo': cleaned_data.get('registry_number') or '',
+        'status': cleaned_data.get('status') or 'planirano',
+        'stipend': float(cleaned_data.get('stipend') or 0),
+    }
+
+
+def _wedding_payload(cleaned_data: dict) -> dict:
+    return {
+        'couple': cleaned_data['couple'],
+        'weddingDate': _optional_date(cleaned_data.get('wedding_date')),
+        'church': cleaned_data.get('church') or '',
+        'contact': cleaned_data.get('contact') or '',
+        'celebrant': cleaned_data.get('celebrant') or '',
+        'preparatorySessions': cleaned_data.get('preparatory_sessions') or 0,
+        'documentsOk': cleaned_data.get('documents_ok', False),
+        'witnesses': cleaned_data.get('witnesses') or '',
+        'status': cleaned_data.get('status') or 'planirano',
+        'stipend': float(cleaned_data.get('stipend') or 0),
+    }
+
+
+def _funeral_payload(cleaned_data: dict) -> dict:
+    mass_time = cleaned_data.get('mass_time')
+    return {
+        'deceased': cleaned_data['deceased'],
+        'funeralDate': _optional_date(cleaned_data.get('funeral_date')),
+        'cemetery': cleaned_data.get('cemetery') or '',
+        'familyContact': cleaned_data.get('family_contact') or '',
+        'celebrant': cleaned_data.get('celebrant') or '',
+        'massPlanned': cleaned_data.get('mass_planned', False),
+        'massDate': _optional_date(cleaned_data.get('mass_date')),
+        'massTime': mass_time.strftime('%H:%M') if mass_time else '',
+        'status': cleaned_data.get('status') or 'planirano',
+        'stipend': float(cleaned_data.get('stipend') or 0),
+    }
+
+
+def _anointing_payload(cleaned_data: dict) -> dict:
+    return {
+        'person': cleaned_data['person'],
+        'scheduled': _optional_date(cleaned_data.get('scheduled')),
+        'priest': cleaned_data.get('priest') or '',
+        'address': cleaned_data.get('address') or '',
+        'contact': cleaned_data.get('contact') or '',
+        'status': cleaned_data.get('status') or 'planirano',
+    }
+
+
+def _handle_baptism_action(
     request,
-    page_slug: str,
     action_name: str,
     parish_data: dict,
     parish_data_service: ParishDataService,
 ) -> bool:
-    if action_name == 'add_baptism' and page_slug == 'krsenja':
+    if action_name == 'add_baptism':
         baptism_form = BaptismForm(request.POST)
         if baptism_form.is_valid():
             cleaned_data = baptism_form.cleaned_data
             with transaction.atomic():
-                baptism_record = add_sacrament_record(parish_data, 'baptisms', {
-                    'childName': cleaned_data['child_name'],
-                    'birthDate': (
-                        cleaned_data['birth_date'].isoformat()
-                        if cleaned_data.get('birth_date')
-                        else ''
-                    ),
-                    'baptismDate': (
-                        cleaned_data['baptism_date'].isoformat()
-                        if cleaned_data.get('baptism_date')
-                        else ''
-                    ),
-                    'parents': cleaned_data['parents'],
-                    'godparents': cleaned_data.get('godparents') or '',
-                    'godparentCertReceived': cleaned_data.get(
-                        'godparent_certificate_received',
-                        False,
-                    ),
-                    'celebrant': cleaned_data.get('celebrant') or '',
-                    'registryNo': cleaned_data.get('registry_number') or '',
-                    'status': cleaned_data.get('status') or 'planirano',
-                    'stipend': float(cleaned_data.get('stipend') or 0),
-                    'stipendPaid': False,
-                })
+                baptism_record = add_sacrament_record(
+                    parish_data,
+                    'baptisms',
+                    {**_baptism_payload(cleaned_data), 'stipendPaid': False},
+                )
                 parish_data_service.save(parish_data)
                 synchronize_baptism_record(
                     parish_data_service.parish,
@@ -91,7 +132,7 @@ def handle_sacrament_action(
             messages.success(request, 'Krštenje dodano.')
         return True
 
-    if action_name == 'update_baptism' and page_slug == 'krsenja':
+    if action_name == 'update_baptism':
         baptism_form = BaptismForm(request.POST)
         if baptism_form.is_valid():
             cleaned_data = baptism_form.cleaned_data
@@ -99,29 +140,7 @@ def handle_sacrament_action(
                 parish_data,
                 'baptisms',
                 request.POST.get('record_id', ''),
-                {
-                    'childName': cleaned_data['child_name'],
-                    'birthDate': (
-                        cleaned_data['birth_date'].isoformat()
-                        if cleaned_data.get('birth_date')
-                        else ''
-                    ),
-                    'baptismDate': (
-                        cleaned_data['baptism_date'].isoformat()
-                        if cleaned_data.get('baptism_date')
-                        else ''
-                    ),
-                    'parents': cleaned_data['parents'],
-                    'godparents': cleaned_data.get('godparents') or '',
-                    'godparentCertReceived': cleaned_data.get(
-                        'godparent_certificate_received',
-                        False,
-                    ),
-                    'celebrant': cleaned_data.get('celebrant') or '',
-                    'registryNo': cleaned_data.get('registry_number') or '',
-                    'status': cleaned_data.get('status') or 'planirano',
-                    'stipend': float(cleaned_data.get('stipend') or 0),
-                },
+                _baptism_payload(cleaned_data),
             )
             if was_updated:
                 baptism_record = next(
@@ -139,7 +158,7 @@ def handle_sacrament_action(
                 messages.success(request, 'Krštenje ažurirano.')
         return True
 
-    if action_name == 'delete_baptism' and page_slug == 'krsenja':
+    if action_name == 'delete_baptism':
         record_identifier = request.POST.get('record_id', '')
         if delete_sacrament(parish_data, 'baptisms', record_identifier):
             with transaction.atomic():
@@ -152,32 +171,29 @@ def handle_sacrament_action(
             messages.success(request, 'Zapis obrisan.')
         return True
 
-    if action_name == 'add_wedding' and page_slug == 'vjencanja':
+    return False
+
+
+def _handle_wedding_action(
+    request,
+    action_name: str,
+    parish_data: dict,
+    parish_data_service: ParishDataService,
+) -> bool:
+    if action_name == 'add_wedding':
         wedding_form = WeddingForm(request.POST)
         if wedding_form.is_valid():
             cleaned_data = wedding_form.cleaned_data
-            add_sacrament_record(parish_data, 'weddings', {
-                'couple': cleaned_data['couple'],
-                'weddingDate': (
-                    cleaned_data['wedding_date'].isoformat()
-                    if cleaned_data.get('wedding_date')
-                    else ''
-                ),
-                'church': cleaned_data.get('church') or '',
-                'contact': cleaned_data.get('contact') or '',
-                'celebrant': cleaned_data.get('celebrant') or '',
-                'preparatorySessions': cleaned_data.get('preparatory_sessions') or 0,
-                'documentsOk': cleaned_data.get('documents_ok', False),
-                'witnesses': cleaned_data.get('witnesses') or '',
-                'status': cleaned_data.get('status') or 'planirano',
-                'stipend': float(cleaned_data.get('stipend') or 0),
-                'stipendPaid': False,
-            })
+            add_sacrament_record(
+                parish_data,
+                'weddings',
+                {**_wedding_payload(cleaned_data), 'stipendPaid': False},
+            )
             parish_data_service.save(parish_data)
             messages.success(request, 'Vjenčanje dodano.')
         return True
 
-    if action_name == 'update_wedding' and page_slug == 'vjencanja':
+    if action_name == 'update_wedding':
         wedding_form = WeddingForm(request.POST)
         if wedding_form.is_valid():
             cleaned_data = wedding_form.cleaned_data
@@ -185,29 +201,14 @@ def handle_sacrament_action(
                 parish_data,
                 'weddings',
                 request.POST.get('record_id', ''),
-                {
-                    'couple': cleaned_data['couple'],
-                    'weddingDate': (
-                        cleaned_data['wedding_date'].isoformat()
-                        if cleaned_data.get('wedding_date')
-                        else ''
-                    ),
-                    'church': cleaned_data.get('church') or '',
-                    'contact': cleaned_data.get('contact') or '',
-                    'celebrant': cleaned_data.get('celebrant') or '',
-                    'preparatorySessions': cleaned_data.get('preparatory_sessions') or 0,
-                    'documentsOk': cleaned_data.get('documents_ok', False),
-                    'witnesses': cleaned_data.get('witnesses') or '',
-                    'status': cleaned_data.get('status') or 'planirano',
-                    'stipend': float(cleaned_data.get('stipend') or 0),
-                },
+                _wedding_payload(cleaned_data),
             )
             if was_updated:
                 parish_data_service.save(parish_data)
                 messages.success(request, 'Vjenčanje ažurirano.')
         return True
 
-    if action_name == 'delete_wedding' and page_slug == 'vjencanja':
+    if action_name == 'delete_wedding':
         if delete_sacrament(
             parish_data,
             'weddings',
@@ -217,40 +218,29 @@ def handle_sacrament_action(
             messages.success(request, 'Zapis obrisan.')
         return True
 
-    if action_name == 'add_funeral' and page_slug == 'pogrebi':
+    return False
+
+
+def _handle_funeral_action(
+    request,
+    action_name: str,
+    parish_data: dict,
+    parish_data_service: ParishDataService,
+) -> bool:
+    if action_name == 'add_funeral':
         funeral_form = FuneralForm(request.POST)
         if funeral_form.is_valid():
             cleaned_data = funeral_form.cleaned_data
-            add_sacrament_record(parish_data, 'funerals', {
-                'deceased': cleaned_data['deceased'],
-                'funeralDate': (
-                    cleaned_data['funeral_date'].isoformat()
-                    if cleaned_data.get('funeral_date')
-                    else ''
-                ),
-                'cemetery': cleaned_data.get('cemetery') or '',
-                'familyContact': cleaned_data.get('family_contact') or '',
-                'celebrant': cleaned_data.get('celebrant') or '',
-                'massPlanned': cleaned_data.get('mass_planned', False),
-                'massDate': (
-                    cleaned_data['mass_date'].isoformat()
-                    if cleaned_data.get('mass_date')
-                    else ''
-                ),
-                'massTime': (
-                    cleaned_data['mass_time'].strftime('%H:%M')
-                    if cleaned_data.get('mass_time')
-                    else ''
-                ),
-                'status': cleaned_data.get('status') or 'planirano',
-                'stipend': float(cleaned_data.get('stipend') or 0),
-                'stipendPaid': False,
-            })
+            add_sacrament_record(
+                parish_data,
+                'funerals',
+                {**_funeral_payload(cleaned_data), 'stipendPaid': False},
+            )
             parish_data_service.save(parish_data)
             messages.success(request, 'Pogreb dodan.')
         return True
 
-    if action_name == 'update_funeral' and page_slug == 'pogrebi':
+    if action_name == 'update_funeral':
         funeral_form = FuneralForm(request.POST)
         if funeral_form.is_valid():
             cleaned_data = funeral_form.cleaned_data
@@ -258,37 +248,14 @@ def handle_sacrament_action(
                 parish_data,
                 'funerals',
                 request.POST.get('record_id', ''),
-                {
-                    'deceased': cleaned_data['deceased'],
-                    'funeralDate': (
-                        cleaned_data['funeral_date'].isoformat()
-                        if cleaned_data.get('funeral_date')
-                        else ''
-                    ),
-                    'cemetery': cleaned_data.get('cemetery') or '',
-                    'familyContact': cleaned_data.get('family_contact') or '',
-                    'celebrant': cleaned_data.get('celebrant') or '',
-                    'massPlanned': cleaned_data.get('mass_planned', False),
-                    'massDate': (
-                        cleaned_data['mass_date'].isoformat()
-                        if cleaned_data.get('mass_date')
-                        else ''
-                    ),
-                    'massTime': (
-                        cleaned_data['mass_time'].strftime('%H:%M')
-                        if cleaned_data.get('mass_time')
-                        else ''
-                    ),
-                    'status': cleaned_data.get('status') or 'planirano',
-                    'stipend': float(cleaned_data.get('stipend') or 0),
-                },
+                _funeral_payload(cleaned_data),
             )
             if was_updated:
                 parish_data_service.save(parish_data)
                 messages.success(request, 'Sprovod ažuriran.')
         return True
 
-    if action_name == 'delete_funeral' and page_slug == 'pogrebi':
+    if action_name == 'delete_funeral':
         if delete_sacrament(
             parish_data,
             'funerals',
@@ -298,27 +265,29 @@ def handle_sacrament_action(
             messages.success(request, 'Zapis obrisan.')
         return True
 
-    if action_name == 'add_anointing' and page_slug == 'pomazanje':
+    return False
+
+
+def _handle_anointing_action(
+    request,
+    action_name: str,
+    parish_data: dict,
+    parish_data_service: ParishDataService,
+) -> bool:
+    if action_name == 'add_anointing':
         anointing_form = AnointingForm(request.POST)
         if anointing_form.is_valid():
             cleaned_data = anointing_form.cleaned_data
-            add_sacrament_record(parish_data, 'anointing', {
-                'person': cleaned_data['person'],
-                'scheduled': (
-                    cleaned_data['scheduled'].isoformat()
-                    if cleaned_data.get('scheduled')
-                    else ''
-                ),
-                'priest': cleaned_data.get('priest') or '',
-                'address': cleaned_data.get('address') or '',
-                'contact': cleaned_data.get('contact') or '',
-                'status': cleaned_data.get('status') or 'planirano',
-            })
+            add_sacrament_record(
+                parish_data,
+                'anointing',
+                _anointing_payload(cleaned_data),
+            )
             parish_data_service.save(parish_data)
             messages.success(request, 'Pomazanje dodano.')
         return True
 
-    if action_name == 'update_anointing' and page_slug == 'pomazanje':
+    if action_name == 'update_anointing':
         anointing_form = AnointingForm(request.POST)
         if anointing_form.is_valid():
             cleaned_data = anointing_form.cleaned_data
@@ -326,25 +295,14 @@ def handle_sacrament_action(
                 parish_data,
                 'anointing',
                 request.POST.get('record_id', ''),
-                {
-                    'person': cleaned_data['person'],
-                    'scheduled': (
-                        cleaned_data['scheduled'].isoformat()
-                        if cleaned_data.get('scheduled')
-                        else ''
-                    ),
-                    'priest': cleaned_data.get('priest') or '',
-                    'address': cleaned_data.get('address') or '',
-                    'contact': cleaned_data.get('contact') or '',
-                    'status': cleaned_data.get('status') or 'planirano',
-                },
+                _anointing_payload(cleaned_data),
             )
             if was_updated:
                 parish_data_service.save(parish_data)
                 messages.success(request, 'Pomazanje ažurirano.')
         return True
 
-    if action_name == 'delete_anointing' and page_slug == 'pomazanje':
+    if action_name == 'delete_anointing':
         if delete_sacrament(
             parish_data,
             'anointing',
@@ -357,8 +315,30 @@ def handle_sacrament_action(
     return False
 
 
-def _optional_date(calendar_date) -> str:
-    return calendar_date.isoformat() if calendar_date else ''
+@with_tenant_schema
+def handle_sacrament_action(
+    request,
+    page_slug: str,
+    action_name: str,
+    parish_data: dict,
+    parish_data_service: ParishDataService,
+) -> bool:
+    """Usmjeri sakramentalni POST prema handleru pripadajuće stranice."""
+    page_handlers = {
+        'krsenja': _handle_baptism_action,
+        'vjencanja': _handle_wedding_action,
+        'pogrebi': _handle_funeral_action,
+        'pomazanje': _handle_anointing_action,
+    }
+    page_handler = page_handlers.get(page_slug)
+    if page_handler is None:
+        return False
+    return page_handler(
+        request,
+        action_name,
+        parish_data,
+        parish_data_service,
+    )
 
 
 def _confirmation_candidate_payload(
@@ -427,15 +407,13 @@ def _first_communion_candidate_payload(
     }
 
 
-@with_tenant_schema
-def handle_formation_action(
+def _handle_confirmation_action(
     request,
-    page_slug: str,
     action_name: str,
     parish_data: dict,
     parish_data_service: ParishDataService,
 ) -> bool:
-    if page_slug == 'krizma' and action_name == 'add_confirmation_year':
+    if action_name == 'add_confirmation_year':
         confirmation_year_create_form = ConfirmationYearCreateForm(request.POST)
         if confirmation_year_create_form.is_valid():
             cleaned_data = confirmation_year_create_form.cleaned_data
@@ -467,7 +445,7 @@ def handle_formation_action(
             messages.error(request, 'Provjerite podatke nove godine krizme.')
         return True
 
-    if page_slug == 'krizma' and action_name == 'save_confirmation_group':
+    if action_name == 'save_confirmation_group':
         confirmation_group_form = ConfirmationGroupForm(request.POST)
         if confirmation_group_form.is_valid():
             cleaned_data = confirmation_group_form.cleaned_data
@@ -499,7 +477,7 @@ def handle_formation_action(
             )
         return True
 
-    if page_slug == 'krizma' and action_name == 'add_confirmation_candidate':
+    if action_name == 'add_confirmation_candidate':
         confirmation_candidate_form = ConfirmationCandidateForm(request.POST)
         if confirmation_candidate_form.is_valid():
             cleaned_data = confirmation_candidate_form.cleaned_data
@@ -517,7 +495,7 @@ def handle_formation_action(
             )
         return True
 
-    if page_slug == 'krizma' and action_name == 'update_confirmation_candidate':
+    if action_name == 'update_confirmation_candidate':
         confirmation_candidate_form = ConfirmationCandidateForm(request.POST)
         if confirmation_candidate_form.is_valid():
             cleaned_data = confirmation_candidate_form.cleaned_data
@@ -543,7 +521,7 @@ def handle_formation_action(
             messages.error(request, 'Provjerite podatke krizmanika.')
         return True
 
-    if page_slug == 'krizma' and action_name == 'delete_confirmation_candidate':
+    if action_name == 'delete_confirmation_candidate':
         action_result = delete_confirmation_candidate(parish_data, {
             'year': request.POST.get('year'),
             'id': request.POST.get('candidate_id', ''),
@@ -555,10 +533,17 @@ def handle_formation_action(
             messages.error(request, 'Krizmanik nije pronađen.')
         return True
 
-    if (
-        page_slug == 'prva-pricest'
-        and action_name == 'add_first_communion_candidate'
-    ):
+    return False
+
+
+def _handle_first_communion_action(
+    request,
+    action_name: str,
+    parish_data: dict,
+    parish_data_service: ParishDataService,
+) -> bool:
+
+    if action_name == 'add_first_communion_candidate':
         first_communion_candidate_form = FirstCommunionCandidateForm(
             request.POST
         )
@@ -575,7 +560,7 @@ def handle_formation_action(
             messages.error(request, 'Provjerite podatke prvopričesnika.')
         return True
 
-    if page_slug == 'prva-pricest' and action_name == 'add_first_communion_year':
+    if action_name == 'add_first_communion_year':
         first_communion_year_create_form = FirstCommunionYearCreateForm(
             request.POST,
         )
@@ -610,7 +595,7 @@ def handle_formation_action(
             messages.error(request, 'Provjerite podatke nove godine prve pričesti.')
         return True
 
-    if page_slug == 'prva-pricest' and action_name == 'save_first_communion_group':
+    if action_name == 'save_first_communion_group':
         first_communion_group_form = FirstCommunionGroupForm(request.POST)
         if first_communion_group_form.is_valid():
             cleaned_data = first_communion_group_form.cleaned_data
@@ -631,10 +616,7 @@ def handle_formation_action(
             messages.error(request, 'Provjerite podatke godine prve pričesti.')
         return True
 
-    if (
-        page_slug == 'prva-pricest'
-        and action_name == 'update_first_communion_candidate'
-    ):
+    if action_name == 'update_first_communion_candidate':
         first_communion_candidate_form = FirstCommunionCandidateForm(request.POST)
         if first_communion_candidate_form.is_valid():
             action_result = upsert_first_communion_candidate(
@@ -653,10 +635,7 @@ def handle_formation_action(
             messages.error(request, 'Provjerite podatke prvopričesnika.')
         return True
 
-    if (
-        page_slug == 'prva-pricest'
-        and action_name == 'delete_first_communion_candidate'
-    ):
+    if action_name == 'delete_first_communion_candidate':
         action_result = delete_first_communion_candidate(parish_data, {
             'year': request.POST.get('year'),
             'id': request.POST.get('candidate_id', ''),
@@ -669,6 +648,31 @@ def handle_formation_action(
         return True
 
     return False
+
+
+@with_tenant_schema
+def handle_formation_action(
+    request,
+    page_slug: str,
+    action_name: str,
+    parish_data: dict,
+    parish_data_service: ParishDataService,
+) -> bool:
+    """Usmjeri POST priprave prema krizmi ili prvoj pričesti."""
+    page_handlers = {
+        'krizma': _handle_confirmation_action,
+        'prva-pricest': _handle_first_communion_action,
+    }
+    page_handler = page_handlers.get(page_slug)
+    if page_handler is None:
+        return False
+    return page_handler(
+        request,
+        action_name,
+        parish_data,
+        parish_data_service,
+    )
+
 
 def handle_sakramenti_action(
     request,

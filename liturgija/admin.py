@@ -1,5 +1,6 @@
 """Django admin registracije za Liturgija."""
 from django.conf import settings
+from django.apps import apps
 from django.contrib import admin, messages
 from django.db import connection
 from django.http import HttpResponseRedirect
@@ -18,6 +19,7 @@ from liturgija.services.liturgical_imports import (
     set_as_primary,
 )
 from liturgija.tasks import delete_calendar_entries_task, import_calendar_package_task
+from core.admin_imports import enable_app_model_import_export
 from pastoral.admin_mixins import (
     ParishTechnicalAdminMixin,
     ProtectedReferenceAdminMixin,
@@ -235,3 +237,9 @@ class LiturgicalCalendarEntryAdmin(ParishTechnicalAdminMixin, admin.ModelAdmin):
         entry_dates = set(queryset.values_list('date', flat=True))
         super().delete_queryset(request, queryset)
         refresh_primary_flags(entry_dates)
+
+
+enable_app_model_import_export(
+    *apps.get_app_config('liturgija').get_models(),
+    excluded=(LiturgicalCalendarEntry,),
+)

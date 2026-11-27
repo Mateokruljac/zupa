@@ -155,6 +155,53 @@ WIDE_FIELD_NAMES = {
     'zarucnica_druge_zupe', 'zarucnica_ulica',
 }
 
+LEGACY_LABEL_SECTION_RULES = {
+    'prijava-krizma': {
+        'rules': (
+            ('Prijava', ('pastoralna', 'podnositelj', 'e-mail za obavijesti', 'krizma će'), ()),
+            ('Škola i priprava', ('škola', 'razred', 'vjeronauk', 'vjeroučitelj'), ()),
+            ('Sakramenti', ('krštenj', 'pričest'), ()),
+            ('Kum', ('kuma', 'kume'), ()),
+            ('Roditelji', ('oca', 'majke', 'djevojačko'), ()),
+        ),
+        'default': 'Krizmanik',
+    },
+    'prijava-pricest': {
+        'rules': (
+            ('Prijava', ('pastoralna', 'podnositelj', 'e-mail za obavijesti'), ()),
+            ('Škola i priprava', ('škola', 'razred', 'vjeronauk', 'vjeroučitelj'), ()),
+            ('Krštenje', ('krštenj',), ()),
+            ('Roditelji', ('oca', 'majke', 'djevojačko', 'napomena'), ()),
+        ),
+        'default': 'Prvopričesnik',
+    },
+    'prijava-krsenje': {
+        'rules': (
+            ('Termin', ('datum krštenja', 'vrijeme', 'podnositelj', 'kontakt telefon', 'e-mail za'), ()),
+            ('Otac', ('oca', 'otac'), ()),
+            ('Majka', ('majke', 'majka', 'djevojačko'), ()),
+            ('Kumovi', ('kum',), ('napomena',)),
+        ),
+        'default': 'Krštenik',
+    },
+    'prijava-vjencanje': {
+        'rules': (
+            (
+                'Župa',
+                (
+                    'dogovoreni datum', 'vrijeme', 'podnositelj', 'e-mail za',
+                    'sakrament vjenčanja', 'župa u kojoj će se sklopiti',
+                ),
+                (),
+            ),
+            ('Zaručnica', ('zaručnice', 'zaručnica'), ()),
+            ('Zaručnik', ('zaručnika', 'zaručnik'), ()),
+            ('Kumovi', ('svjedok',), ('napomena',)),
+        ),
+        'default': 'Župa',
+    },
+}
+
 
 def _normalized_text(value) -> str:
     return str(value or '').strip().casefold()
@@ -169,52 +216,15 @@ def _section_title_for_field(form_type: str, field: dict) -> str | None:
                 return title
         return None
     label = _normalized_text(field.get('label'))
-    if form_type == 'prijava-krizma':
-        if any(token in label for token in ('pastoralna', 'podnositelj', 'e-mail za obavijesti', 'krizma će')):
-            return 'Prijava'
-        if any(token in label for token in ('škola', 'razred', 'vjeronauk', 'vjeroučitelj')):
-            return 'Škola i priprava'
-        if any(token in label for token in ('krštenj', 'pričest')):
-            return 'Sakramenti'
-        if any(token in label for token in ('kuma', 'kume')):
-            return 'Kum'
-        if any(token in label for token in ('oca', 'majke', 'djevojačko')):
-            return 'Roditelji'
-        return 'Krizmanik'
-    if form_type == 'prijava-pricest':
-        if any(token in label for token in ('pastoralna', 'podnositelj', 'e-mail za obavijesti')):
-            return 'Prijava'
-        if any(token in label for token in ('škola', 'razred', 'vjeronauk', 'vjeroučitelj')):
-            return 'Škola i priprava'
-        if 'krštenj' in label:
-            return 'Krštenje'
-        if any(token in label for token in ('oca', 'majke', 'djevojačko', 'napomena')):
-            return 'Roditelji'
-        return 'Prvopričesnik'
-    if form_type == 'prijava-krsenje':
-        if any(token in label for token in ('datum krštenja', 'vrijeme', 'podnositelj', 'kontakt telefon', 'e-mail za')):
-            return 'Termin'
-        if any(token in label for token in ('oca', 'otac')):
-            return 'Otac'
-        if any(token in label for token in ('majke', 'majka', 'djevojačko')):
-            return 'Majka'
-        if 'kum' in label or label == 'napomena':
-            return 'Kumovi'
-        return 'Krštenik'
-    if form_type == 'prijava-vjencanje':
-        if any(token in label for token in (
-            'dogovoreni datum', 'vrijeme', 'podnositelj', 'e-mail za',
-            'sakrament vjenčanja', 'župa u kojoj će se sklopiti',
-        )):
-            return 'Župa'
-        if 'zaručnice' in label or 'zaručnica' in label:
-            return 'Zaručnica'
-        if 'zaručnika' in label or 'zaručnik' in label:
-            return 'Zaručnik'
-        if 'svjedok' in label or label == 'napomena':
-            return 'Kumovi'
-        return 'Župa'
-    return None
+    label_rules = LEGACY_LABEL_SECTION_RULES.get(form_type)
+    if label_rules is None:
+        return None
+    for title, contained_tokens, exact_labels in label_rules['rules']:
+        if label in exact_labels or any(
+            token in label for token in contained_tokens
+        ):
+            return title
+    return label_rules['default']
 
 
 def _group_display_fields(submission: dict) -> list[dict]:

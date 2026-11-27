@@ -4,7 +4,6 @@ from django.forms import Form
 from django.utils import timezone
 
 from pastoral.services.data import ParishDataService
-from pastoral.services.mail import send_public_submission_email
 from pastoral.tasks import send_public_submission_task
 from sakramenti.forms_public import (
     LEGAL_CONSENT_FIELDS,

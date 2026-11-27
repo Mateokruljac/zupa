@@ -12,7 +12,6 @@ Pozivatelji: `debts_page_context`, `finance_reports_context`,
 from __future__ import annotations
 
 from datetime import date
-from typing import Any
 
 RECEIVABLE_CATEGORIES = [
     {'id': 'lukno', 'label': 'Lukno', 'color': '#5c2e3a'},
@@ -64,235 +63,228 @@ def cat_meta(cat_id: str, direction: str) -> dict:
     return {'id': cat_id, 'label': cat_id, 'color': '#6d6760'}
 
 
-def _push(rows: list, item: dict | None) -> None:
-    """Dodaje stavku samo ako postoji i iznos je strogo veći od nule."""
-    if not item or float(item.get('amount') or 0) <= 0:
-        return
-    rows.append(item)
+def _is_visible_amount(amount: float, paid: bool, only_unpaid: bool) -> bool:
+    return amount > 0 and (not only_unpaid or not paid)
 
 
-def collect_receivables(data: dict, *, only_unpaid: bool = True) -> list[dict]:
-    """
-    Sastavlja potraživanja prema župi iz više izvora u parish dictu.
-
-    Izvori: lukno po godini obitelji (iznos iz retka ili `luknoDefaultAmount`),
-    stipend nakane, vjenčanja/pogrebi/krštenja, skupna pristojba pričesti i
-    krizme, te `parishDebts` sa smjerom `receivable`. Stavka bez iznosa se
-    ne prikazuje. `only_unpaid=False` na ekranu dugovanja uključuje i
-    plaćene retke radi filtera statusa.
-
-    Svaki redak ima `source` za `mark_debt_paid` i opcionalni `link_page`
-    za skok u modul. Identifikatori su složeni (`lukno_{obitelj}_{godina}`),
-    nisu ORM PK.
-
-    Args:
-        data: Legacy parish dict (`families`, `intentions`, sakramenti, …).
-        only_unpaid: True = samo neplaćeno (pregled, brojači).
-
-    Returns:
-        Sortirani retci (`sort_debt_rows`).
-    """
-    rows: list[dict] = []
-    def_lukno = data.get('luknoDefaultAmount', 150)
-
-    for fam in data.get('families', []):
-        for c in fam.get('contributions', []):
-            category = (c.get('category') or 'lukno').strip() or 'lukno'
+def _family_receivables(data: dict, only_unpaid: bool) -> list[dict]:
+    rows = []
+    default_lukno_amount = data.get('luknoDefaultAmount', 150)
+    for family in data.get('families', []):
+        for contribution in family.get('contributions', []):
+            category = (
+                (contribution.get('category') or 'lukno').strip()
+                or 'lukno'
+            )
             if category != 'lukno':
                 continue
-            amount_value = c.get('luknoAmount')
+            amount_value = contribution.get('luknoAmount')
             if amount_value in (None, ''):
-                amount_value = def_lukno
-            amt = float(amount_value)
-            paid = bool(c.get('luknoPaid'))
-            if only_unpaid and paid:
+                amount_value = default_lukno_amount
+            amount = float(amount_value)
+            paid = bool(contribution.get('luknoPaid'))
+            if not _is_visible_amount(amount, paid, only_unpaid):
                 continue
-            if not only_unpaid and not paid and amt <= 0:
-                continue
-            _push(rows, {
-                'id': f"lukno_{fam['id']}_{c['year']}",
+            rows.append({
+                'id': f"lukno_{family['id']}_{contribution['year']}",
                 'direction': 'receivable',
                 'category': 'lukno',
-                'year': int(c['year']),
-                'amount': amt,
-                'label': f"Lukno {c['year']} — {fam.get('surname', '')}",
-                'sublabel': fam.get('address', ''),
-                'contact': fam.get('phone') or fam.get('surname', ''),
-                'dueDate': c.get('luknoPaidAt') or '',
+                'year': int(contribution['year']),
+                'amount': amount,
+                'label': (
+                    f"Lukno {contribution['year']} — "
+                    f"{family.get('surname', '')}"
+                ),
+                'sublabel': family.get('address', ''),
+                'contact': family.get('phone') or family.get('surname', ''),
+                'dueDate': contribution.get('luknoPaidAt') or '',
                 'paid': paid,
-                'familyId': fam.get('id'),
+                'familyId': family.get('id'),
                 'link_page': 'obitelji',
-                'link_query': f"family={fam.get('id', '')}",
-                'source': {'type': 'contribution', 'familyId': fam.get('id'), 'year': c['year']},
+                'link_query': f"family={family.get('id', '')}",
+                'source': {
+                    'type': 'contribution',
+                    'familyId': family.get('id'),
+                    'year': contribution['year'],
+                },
             })
+    return rows
 
-    for n in data.get('intentions', []):
-        amt = float(n.get('stipend') or 0)
-        if amt <= 0:
+
+def _intention_receivables(data: dict, only_unpaid: bool) -> list[dict]:
+    rows = []
+    for intention in data.get('intentions', []):
+        amount = float(intention.get('stipend') or 0)
+        paid = bool(intention.get('paid'))
+        if not _is_visible_amount(amount, paid, only_unpaid):
             continue
-        paid = bool(n.get('paid'))
-        if only_unpaid and paid:
-            continue
-        _push(rows, {
-            'id': f"nakana_{n['id']}",
+        intention_date = intention.get('date', '')
+        rows.append({
+            'id': f"nakana_{intention['id']}",
             'direction': 'receivable',
             'category': 'nakane',
-            'year': _year_from_iso(n.get('date')),
-            'amount': amt,
-            'label': n.get('intentionFor') or 'Nakana',
-            'sublabel': f"{n.get('date', '')} · misa {n.get('massTime', '')}",
+            'year': _year_from_iso(intention_date),
+            'amount': amount,
+            'label': intention.get('intentionFor') or 'Nakana',
+            'sublabel': (
+                f"{intention_date} · misa {intention.get('massTime', '')}"
+            ),
             'contact': '',
-            'dueDate': n.get('date', ''),
+            'dueDate': intention_date,
             'paid': paid,
             'link_page': 'nakane',
-            'link_query': f"date={n.get('date', '')}",
-            'source': {'type': 'intention', 'id': n['id']},
+            'link_query': f'date={intention_date}',
+            'source': {'type': 'intention', 'id': intention['id']},
         })
+    return rows
 
-    def sacrament(list_key, category, label_fn, date_fn):
-        """Isti obrazac stipenda za vjenčanje, sprovod i krštenje u parish dictu."""
-        for r in data.get(list_key, []):
-            amt = float(r.get('stipend') or 0)
-            if amt <= 0:
+
+def _sacrament_receivables(data: dict, only_unpaid: bool) -> list[dict]:
+    rows = []
+    configurations = (
+        ('weddings', 'vjencanje', 'couple', 'weddingDate'),
+        ('funerals', 'pogreb', 'deceased', 'funeralDate'),
+        ('baptisms', 'krsenje', 'childName', 'baptismDate'),
+    )
+    for collection_name, category, label_key, date_key in configurations:
+        for record in data.get(collection_name, []):
+            amount = float(record.get('stipend') or 0)
+            paid = bool(record.get('stipendPaid'))
+            if not _is_visible_amount(amount, paid, only_unpaid):
                 continue
-            paid = bool(r.get('stipendPaid'))
-            if only_unpaid and paid:
-                continue
-            dt = date_fn(r)
-            _push(rows, {
-                'id': f"{category}_{r['id']}",
+            event_date = record.get(date_key, '')
+            rows.append({
+                'id': f"{category}_{record['id']}",
                 'direction': 'receivable',
                 'category': category,
-                'year': _year_from_iso(dt),
-                'amount': amt,
-                'label': label_fn(r),
-                'sublabel': dt or '',
-                'contact': r.get('parents') or r.get('familyContact') or r.get('couple', ''),
-                'dueDate': dt,
+                'year': _year_from_iso(event_date),
+                'amount': amount,
+                'label': record.get(label_key, ''),
+                'sublabel': event_date or '',
+                'contact': (
+                    record.get('parents')
+                    or record.get('familyContact')
+                    or record.get('couple', '')
+                ),
+                'dueDate': event_date,
                 'paid': paid,
                 'link_page': None,
                 'link_query': '',
-                'source': {'type': list_key, 'id': r['id']},
+                'source': {'type': collection_name, 'id': record['id']},
             })
+    return rows
 
-    sacrament('weddings', 'vjencanje', lambda w: w.get('couple', ''), lambda w: w.get('weddingDate', ''))
-    sacrament('funerals', 'pogreb', lambda f: f.get('deceased', ''), lambda f: f.get('funeralDate', ''))
-    sacrament('baptisms', 'krsenje', lambda b: b.get('childName', ''), lambda b: b.get('baptismDate', ''))
 
-    for g in data.get('firstCommunion', []):
-        amt = float(g.get('groupFee') or 0)
-        if amt <= 0:
+def _formation_receivables(data: dict, only_unpaid: bool) -> list[dict]:
+    rows = []
+    for group in data.get('firstCommunion', []):
+        amount = float(group.get('groupFee') or 0)
+        paid = bool(group.get('groupFeePaid'))
+        if not _is_visible_amount(amount, paid, only_unpaid):
             continue
-        paid = bool(g.get('groupFeePaid'))
-        if only_unpaid and paid:
-            continue
-        _push(rows, {
-            'id': f"pricest_{g['id']}",
+        ceremony_date = group.get('ceremonyDate', '')
+        rows.append({
+            'id': f"pricest_{group['id']}",
             'direction': 'receivable',
             'category': 'prva-pricest',
-            'year': int(g.get('year') or _year_from_iso(g.get('ceremonyDate'))),
-            'amount': amt,
-            'label': g.get('groupName') or 'Skupina prve pričesti',
-            'sublabel': g.get('ceremonyDate', ''),
+            'year': int(group.get('year') or _year_from_iso(ceremony_date)),
+            'amount': amount,
+            'label': group.get('groupName') or 'Skupina prve pričesti',
+            'sublabel': ceremony_date,
             'contact': '',
-            'dueDate': g.get('ceremonyDate', ''),
+            'dueDate': ceremony_date,
             'paid': paid,
             'link_page': 'prva-pricest',
             'link_query': '',
-            'source': {'type': 'firstCommunion', 'id': g['id']},
+            'source': {'type': 'firstCommunion', 'id': group['id']},
         })
 
-    for g in data.get('confirmations', []):
-        amt = float(g.get('groupFee') or 0)
-        if amt <= 0:
+    for group in data.get('confirmations', []):
+        amount = float(group.get('groupFee') or 0)
+        paid = bool(group.get('groupFeePaid'))
+        if not _is_visible_amount(amount, paid, only_unpaid):
             continue
-        paid = bool(g.get('groupFeePaid'))
-        if only_unpaid and paid:
-            continue
-        _push(rows, {
-            'id': f"krizma_{g['id']}",
+        ceremony_date = group.get('ceremonyDate', '')
+        rows.append({
+            'id': f"krizma_{group['id']}",
             'direction': 'receivable',
             'category': 'krizma',
-            'year': int(g.get('year') or _year_from_iso(g.get('ceremonyDate'))),
-            'amount': amt,
-            'label': f"Krizma {g.get('year', '')}",
-            'sublabel': f"{len(g.get('candidates') or [])} kandidata",
+            'year': int(group.get('year') or _year_from_iso(ceremony_date)),
+            'amount': amount,
+            'label': f"Krizma {group.get('year', '')}",
+            'sublabel': f"{len(group.get('candidates') or [])} kandidata",
             'contact': '',
-            'dueDate': g.get('ceremonyDate', ''),
+            'dueDate': ceremony_date,
             'paid': paid,
             'link_page': 'krizma',
-            'link_query': f"year={g.get('year', '')}",
-            'source': {'type': 'confirmations', 'id': g['id']},
+            'link_query': f"year={group.get('year', '')}",
+            'source': {'type': 'confirmations', 'id': group['id']},
         })
+    return rows
 
-    for d in data.get('parishDebts', []):
-        if (d.get('direction') or 'receivable') != 'receivable':
+
+def _manual_debt_rows(
+    data: dict,
+    *,
+    direction: str,
+    id_prefix: str,
+    default_label: str,
+    only_unpaid: bool,
+) -> list[dict]:
+    rows = []
+    for debt in data.get('parishDebts', []):
+        if (debt.get('direction') or direction) != direction:
             continue
-        amt = float(d.get('amount') or 0)
-        if amt <= 0:
+        amount = float(debt.get('amount') or 0)
+        paid = bool(debt.get('paid'))
+        if not _is_visible_amount(amount, paid, only_unpaid):
             continue
-        paid = bool(d.get('paid'))
-        if only_unpaid and paid:
-            continue
-        _push(rows, {
-            'id': f"misc_{d['id']}",
-            'direction': 'receivable',
-            'category': d.get('category') or 'ostalo',
-            'year': int(d.get('year') or _year_from_iso(d.get('dueDate'))),
-            'amount': amt,
-            'label': d.get('label') or 'Stavka',
-            'sublabel': d.get('notes', ''),
-            'contact': d.get('contact', ''),
-            'dueDate': d.get('dueDate', ''),
+        rows.append({
+            'id': f"{id_prefix}_{debt['id']}",
+            'direction': direction,
+            'category': debt.get('category') or 'ostalo',
+            'year': int(
+                debt.get('year') or _year_from_iso(debt.get('dueDate'))
+            ),
+            'amount': amount,
+            'label': debt.get('label') or default_label,
+            'sublabel': debt.get('notes', ''),
+            'contact': debt.get('contact', ''),
+            'dueDate': debt.get('dueDate', ''),
             'paid': paid,
             'link_page': None,
             'link_query': '',
-            'source': {'type': 'parishDebts', 'id': d['id']},
+            'source': {'type': 'parishDebts', 'id': debt['id']},
         })
+    return rows
 
+
+def collect_receivables(data: dict, *, only_unpaid: bool = True) -> list[dict]:
+    """Sastavi stabilne retke potraživanja iz svih poslovnih izvora."""
+    rows = []
+    rows.extend(_family_receivables(data, only_unpaid))
+    rows.extend(_intention_receivables(data, only_unpaid))
+    rows.extend(_sacrament_receivables(data, only_unpaid))
+    rows.extend(_formation_receivables(data, only_unpaid))
+    rows.extend(_manual_debt_rows(
+        data,
+        direction='receivable',
+        id_prefix='misc',
+        default_label='Stavka',
+        only_unpaid=only_unpaid,
+    ))
     return sort_debt_rows(rows)
 
 
 def collect_payables(data: dict, *, only_unpaid: bool = True) -> list[dict]:
-    """
-    Obveze župe — samo ručni `parishDebts` sa smjerom `payable`.
-
-    Režije i DŽ nisu izvedeni iz računa: ulazni račun živi na drugom
-    ekranu. Zadani smjer praznog polja je `payable` (stari unos).
-
-    Args:
-        data: Parish dict s `parishDebts`.
-        only_unpaid: True = samo neplaćeno.
-
-    Returns:
-        Sortirani retci obveza.
-    """
-    rows: list[dict] = []
-    for d in data.get('parishDebts', []):
-        if (d.get('direction') or 'payable') != 'payable':
-            continue
-        amt = float(d.get('amount') or 0)
-        if amt <= 0:
-            continue
-        paid = bool(d.get('paid'))
-        if only_unpaid and paid:
-            continue
-        _push(rows, {
-            'id': f"pay_{d['id']}",
-            'direction': 'payable',
-            'category': d.get('category') or 'ostalo',
-            'year': int(d.get('year') or _year_from_iso(d.get('dueDate'))),
-            'amount': amt,
-            'label': d.get('label') or 'Obveza',
-            'sublabel': d.get('notes', ''),
-            'contact': d.get('contact', ''),
-            'dueDate': d.get('dueDate', ''),
-            'paid': paid,
-            'link_page': None,
-            'link_query': '',
-            'source': {'type': 'parishDebts', 'id': d['id']},
-        })
-    return sort_debt_rows(rows)
+    """Sastavi ručne obveze župe iz ``parishDebts`` kolekcije."""
+    return sort_debt_rows(_manual_debt_rows(
+        data,
+        direction='payable',
+        id_prefix='pay',
+        default_label='Obveza',
+        only_unpaid=only_unpaid,
+    ))
 
 
 def sort_debt_rows(rows: list[dict]) -> list[dict]:
@@ -309,7 +301,12 @@ def sort_debt_rows(rows: list[dict]) -> list[dict]:
     return rows
 
 
-def collect_debts(data: dict, *, direction: str | None = None, only_unpaid: bool = True) -> list[dict]:
+def collect_debts(
+    data: dict,
+    *,
+    direction: str | None = None,
+    only_unpaid: bool = True,
+) -> list[dict]:
     """
     Potraživanja, obveze ili oboje, za analitiku nadzorne ploče.
 
@@ -324,13 +321,14 @@ def collect_debts(data: dict, *, direction: str | None = None, only_unpaid: bool
     Returns:
         Lista redaka duga.
     """
-    receivable = collect_receivables(data, only_unpaid=only_unpaid)
-    payable = collect_payables(data, only_unpaid=only_unpaid)
     if direction == 'receivable':
-        return receivable
+        return collect_receivables(data, only_unpaid=only_unpaid)
     if direction == 'payable':
-        return payable
-    return sort_debt_rows(receivable + payable)
+        return collect_payables(data, only_unpaid=only_unpaid)
+    return sort_debt_rows(
+        collect_receivables(data, only_unpaid=only_unpaid)
+        + collect_payables(data, only_unpaid=only_unpaid)
+    )
 
 
 def years_from_debts(rows: list[dict]) -> list[int]:
@@ -453,12 +451,16 @@ def debts_page_context(data: dict, request) -> dict:
         'status': request.GET.get('status', 'unpaid'),
         'q': request.GET.get('q', ''),
     }
-    all_rows = collect_payables(data, only_unpaid=False) if direction == 'payable' else collect_receivables(data, only_unpaid=False)
+    receivable_rows = collect_receivables(data, only_unpaid=False)
+    payable_rows = collect_payables(data, only_unpaid=False)
+    all_rows = (
+        payable_rows if direction == 'payable' else receivable_rows
+    )
     filtered = filter_debts(all_rows, filters)
     summary = summarize(filtered, direction)
     cats = PAYABLE_CATEGORIES if direction == 'payable' else RECEIVABLE_CATEGORIES
-    receivable_cnt = len(collect_receivables(data, only_unpaid=True))
-    payable_cnt = len(collect_payables(data, only_unpaid=True))
+    receivable_cnt = sum(not row.get('paid') for row in receivable_rows)
+    payable_cnt = sum(not row.get('paid') for row in payable_rows)
     return {
         'debts_view': view,
         'debts_direction': direction,

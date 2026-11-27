@@ -1,7 +1,16 @@
 {% extends "admin/base_site.html" %}
 {% load i18n static %}
 
-{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'admin/css/pastoral-admin.css' %}?v=20260821-1">{% endblock %}
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  :root {
+    --pastoral-admin-primary: {{ technical_admin_theme.primary_color|default:"#5c2e3a" }};
+    --pastoral-admin-accent: {{ technical_admin_theme.accent_color|default:"#b8922a" }};
+  }
+</style>
+<link rel="stylesheet" href="{% static 'admin/css/pastoral-admin.css' %}?v=20261127-1">
+{% endblock %}
 
 {% block content %}
 <div id="content-main">

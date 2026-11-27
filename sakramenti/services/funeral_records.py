@@ -157,6 +157,103 @@ def _synchronize_recipient(
     ).exclude(pk=recipient.pk).delete()
 
 
+def _funeral_detail_values(
+    funeral_record: dict,
+    *,
+    first_name: str,
+    last_name: str,
+    deceased_name: str,
+    burial_date: date | None,
+    burial_place: str,
+    minister_first_name: str,
+    minister_last_name: str,
+) -> dict:
+    entry_number = funeral_record.get('entryNumber')
+    return {
+        'entry_number': (
+            int(entry_number) if str(entry_number or '').isdigit() else None
+        ),
+        'physical_page': (
+            str(funeral_record.get('physicalPage') or '').strip() or None
+        ),
+        'death_date': _parse_optional_date(
+            funeral_record.get('deathDate'), 'deathDate'
+        ),
+        'death_place': str(
+            funeral_record.get('deathPlace') or ''
+        ).strip(),
+        'first_name': first_name or deceased_name,
+        'last_name': last_name,
+        'sex': str(funeral_record.get('sex') or '').strip() or None,
+        'birth_place': str(
+            funeral_record.get('birthPlace') or ''
+        ).strip(),
+        'birth_date': _parse_optional_date(
+            funeral_record.get('birthDate'), 'birthDate'
+        ),
+        'identifier_type': (
+            str(funeral_record.get('identifierType') or '').strip() or None
+        ),
+        'identifier_value': (
+            str(funeral_record.get('identifierValue') or '').strip() or None
+        ),
+        'spouse_first_name': (
+            str(funeral_record.get('spouseFirstName') or '').strip() or None
+        ),
+        'spouse_last_name': (
+            str(funeral_record.get('spouseLastName') or '').strip() or None
+        ),
+        'father_first_name': str(
+            funeral_record.get('fatherFirstName') or ''
+        ).strip(),
+        'father_last_name': str(
+            funeral_record.get('fatherLastName') or ''
+        ).strip(),
+        'mother_first_name': str(
+            funeral_record.get('motherFirstName') or ''
+        ).strip(),
+        'mother_last_name': str(
+            funeral_record.get('motherLastName') or ''
+        ).strip(),
+        'residence_address': str(
+            funeral_record.get('residenceAddress') or ''
+        ).strip(),
+        'received_confession': bool(
+            funeral_record.get('receivedConfession', False)
+        ),
+        'received_anointing': bool(
+            funeral_record.get('receivedAnointing', False)
+        ),
+        'received_communion': bool(
+            funeral_record.get('receivedCommunion', False)
+        ),
+        'burial_place': burial_place,
+        'burial_date': burial_date,
+        'minister_first_name': minister_first_name,
+        'minister_last_name': minister_last_name,
+        'cause_of_death': (
+            str(funeral_record.get('causeOfDeath') or '').strip() or None
+        ),
+        'notes': str(funeral_record.get('notes') or '').strip() or None,
+        'cemetery_location': str(
+            funeral_record.get('cemeteryLocation') or ''
+        ).strip(),
+        'family_contact': str(
+            funeral_record.get('familyContact') or ''
+        ).strip(),
+        'mass_planned': bool(funeral_record.get('massPlanned', False)),
+        'mass_date': _parse_optional_date(
+            funeral_record.get('massDate'), 'massDate'
+        ),
+        'mass_time': _parse_optional_time(funeral_record.get('massTime')),
+        'operational_status': str(
+            funeral_record.get('status') or 'planirano'
+        ).strip(),
+        'stipend': _parse_amount(funeral_record.get('stipend')),
+        'stipend_paid': bool(funeral_record.get('stipendPaid', False)),
+    }
+
+
 @with_tenant_schema
 def _synchronize_funeral(parish: Parish, funeral_record: dict) -> SacramentalEvent:
     public_identifier = str(funeral_record.get('id') or '').strip()
@@ -187,11 +284,16 @@ def _synchronize_funeral(parish: Parish, funeral_record: dict) -> SacramentalEve
         funeral_record.get('burialPlace') or funeral_record.get('cemetery') or ''
     ).strip()
     legacy_minister = _split_name(funeral_record.get('celebrant'))
-    minister_first_name = str(funeral_record.get('ministerFirstName') or legacy_minister[0]).strip()
-    minister_last_name = str(funeral_record.get('ministerLastName') or legacy_minister[1]).strip()
-    minister_name = ' '.join(filter(None, (minister_first_name, minister_last_name))) or str(
-        funeral_record.get('celebrant') or ''
+    minister_first_name = str(
+        funeral_record.get('ministerFirstName') or legacy_minister[0]
     ).strip()
+    minister_last_name = str(
+        funeral_record.get('ministerLastName') or legacy_minister[1]
+    ).strip()
+    minister_name = (
+        ' '.join(filter(None, (minister_first_name, minister_last_name)))
+        or str(funeral_record.get('celebrant') or '').strip()
+    )
     funeral_event.event_date = burial_date
     funeral_event.place_name = str(
         burial_place
@@ -209,43 +311,21 @@ def _synchronize_funeral(parish: Parish, funeral_record: dict) -> SacramentalEve
     funeral_details = FuneralDetails.objects.filter(event=funeral_event).first()
     if funeral_details is None:
         funeral_details = FuneralDetails(event=funeral_event)
-    entry_number = funeral_record.get('entryNumber')
-    funeral_details.entry_number = int(entry_number) if str(entry_number or '').isdigit() else None
-    funeral_details.physical_page = str(funeral_record.get('physicalPage') or '').strip() or None
-    funeral_details.death_date = _parse_optional_date(funeral_record.get('deathDate'), 'deathDate')
-    funeral_details.death_place = str(funeral_record.get('deathPlace') or '').strip()
-    funeral_details.first_name = first_name or deceased_name
-    funeral_details.last_name = last_name
-    funeral_details.sex = str(funeral_record.get('sex') or '').strip() or None
-    funeral_details.birth_place = str(funeral_record.get('birthPlace') or '').strip()
-    funeral_details.birth_date = _parse_optional_date(funeral_record.get('birthDate'), 'birthDate')
-    funeral_details.identifier_type = str(funeral_record.get('identifierType') or '').strip() or None
-    funeral_details.identifier_value = str(funeral_record.get('identifierValue') or '').strip() or None
-    funeral_details.spouse_first_name = str(funeral_record.get('spouseFirstName') or '').strip() or None
-    funeral_details.spouse_last_name = str(funeral_record.get('spouseLastName') or '').strip() or None
-    funeral_details.father_first_name = str(funeral_record.get('fatherFirstName') or '').strip()
-    funeral_details.father_last_name = str(funeral_record.get('fatherLastName') or '').strip()
-    funeral_details.mother_first_name = str(funeral_record.get('motherFirstName') or '').strip()
-    funeral_details.mother_last_name = str(funeral_record.get('motherLastName') or '').strip()
-    funeral_details.residence_address = str(funeral_record.get('residenceAddress') or '').strip()
-    funeral_details.received_confession = bool(funeral_record.get('receivedConfession', False))
-    funeral_details.received_anointing = bool(funeral_record.get('receivedAnointing', False))
-    funeral_details.received_communion = bool(funeral_record.get('receivedCommunion', False))
-    funeral_details.burial_place = burial_place
-    funeral_details.burial_date = burial_date
-    funeral_details.minister_first_name = minister_first_name
-    funeral_details.minister_last_name = minister_last_name
-    funeral_details.cause_of_death = str(funeral_record.get('causeOfDeath') or '').strip() or None
-    funeral_details.notes = str(funeral_record.get('notes') or '').strip() or None
-    funeral_details.cemetery_location = str(funeral_record.get('cemeteryLocation') or '').strip()
-    funeral_details.family_contact = str(funeral_record.get('familyContact') or '').strip()
-    funeral_details.mass_planned = bool(funeral_record.get('massPlanned', False))
-    funeral_details.mass_date = _parse_optional_date(funeral_record.get('massDate'), 'massDate')
-    funeral_details.mass_time = _parse_optional_time(funeral_record.get('massTime'))
-    funeral_details.operational_status = str(funeral_record.get('status') or 'planirano').strip()
-    funeral_details.stipend = _parse_amount(funeral_record.get('stipend'))
-    funeral_details.stipend_paid = bool(funeral_record.get('stipendPaid', False))
-    funeral_details.save()
+    values = _funeral_detail_values(
+        funeral_record,
+        first_name=first_name,
+        last_name=last_name,
+        deceased_name=deceased_name,
+        burial_date=burial_date,
+        burial_place=burial_place,
+        minister_first_name=minister_first_name,
+        minister_last_name=minister_last_name,
+    )
+    for name, value in values.items():
+        setattr(funeral_details, name, value)
+    funeral_details.save(
+        update_fields=(tuple(values) if funeral_details.pk else None)
+    )
     return funeral_event
 
 

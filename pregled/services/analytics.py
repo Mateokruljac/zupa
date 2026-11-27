@@ -8,25 +8,32 @@ from financije.ledgers import PARISH_BALANCE_LEDGER, entry_ledger
 from financije.services.debts import collect_debts, cat_meta
 
 
+def _recent_month_starts(
+    number_of_months: int,
+    *,
+    today: date | None = None,
+) -> list[date]:
+    current_date = today or date.today()
+    current_month_index = current_date.year * 12 + current_date.month - 1
+    month_starts = []
+    for offset in range(number_of_months - 1, -1, -1):
+        year, zero_based_month = divmod(current_month_index - offset, 12)
+        month_starts.append(date(year, zero_based_month + 1, 1))
+    return month_starts
+
+
 def compute_cashbook_months(data: dict, months: int = 6) -> list[dict]:
-    today = date.today()
     rows = []
-    for i in range(months - 1, -1, -1):
-        m = today.month - i
-        y = today.year
-        while m < 1:
-            m += 12
-            y -= 1
-        mk = f'{y}-{m:02d}'
+    for month_start in _recent_month_starts(months):
+        month_prefix = month_key(month_start)
         entries = [
             entry
             for entry in data.get('cashbook') or []
-            if (entry.get('date') or '').startswith(mk)
+            if (entry.get('date') or '').startswith(month_prefix)
             and entry_ledger(entry) == PARISH_BALANCE_LEDGER
         ]
-        label = date(y, m, 1).strftime('%b')
         rows.append({
-            'label': label,
+            'label': month_start.strftime('%b'),
             'in': sum(float(e.get('amount') or 0) for e in entries if e.get('type') == 'ulaz'),
             'out': sum(float(e.get('amount') or 0) for e in entries if e.get('type') == 'izlaz'),
         })
@@ -57,17 +64,16 @@ def compute_stats(data: dict) -> dict:
     if not conf and data.get('confirmations'):
         conf = data['confirmations'][0]
 
-    last6 = []
-    for i in range(5, -1, -1):
-        m = today.month - i
-        y = today.year
-        while m < 1:
-            m += 12
-            y -= 1
-        key = f'{y}-{m:02d}'
-        last6.append({
-            'label': date(y, m, 1).strftime('%b'),
-            'count': sum(1 for n in intentions if (n.get('date') or '').startswith(key)),
+    recent_intention_counts = []
+    for month_start in _recent_month_starts(6, today=today):
+        month_prefix = month_key(month_start)
+        recent_intention_counts.append({
+            'label': month_start.strftime('%b'),
+            'count': sum(
+                1
+                for intention in intentions
+                if (intention.get('date') or '').startswith(month_prefix)
+            ),
         })
 
     lukno_paid = lukno_unpaid = 0
@@ -96,7 +102,7 @@ def compute_stats(data: dict) -> dict:
             'pogrebi': len(data.get('funerals') or []),
             'krizmanici': len((conf or {}).get('candidates') or []),
         },
-        'last6': last6,
+        'last6': recent_intention_counts,
         'luknoPaid': lukno_paid,
         'luknoUnpaid': lukno_unpaid,
         'donationYear': donation_year,

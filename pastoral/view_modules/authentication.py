@@ -95,6 +95,114 @@ def admin_login_redirect_view(request):
     )
 
 
+def _otp_login_context(
+    *,
+    email: str,
+    recipient: str,
+    verification_form=None,
+) -> dict:
+    return {
+        'otp_mode': True,
+        'otp_form': verification_form or OtpVerifyForm(),
+        'form': LoginForm(),
+        'email': email,
+        'otp_recipient': recipient,
+    }
+
+
+def _verify_pending_login(request, pending_login: dict):
+    verification_form = OtpVerifyForm(request.POST)
+    if verification_form.is_valid():
+        code_is_valid, verification_status = verify_login_code(
+            pending_login['email'],
+            pending_login['role'],
+            verification_form.cleaned_data['code'],
+        )
+        if code_is_valid:
+            user, _ = User.objects.get_or_create(
+                email=pending_login['email'],
+                defaults={
+                    'name': pending_login['email'].split('@')[0],
+                    'role': pending_login['role'],
+                },
+            )
+            user.role = pending_login['role']
+            user.save(update_fields=['role'])
+            ensure_technical_admin_access(user)
+            login(request, user)
+            request.session.pop('otp_pending', None)
+            messages.success(request, f'Dobrodošli, {user.role_label}.')
+            return redirect(_login_destination(request, user))
+
+        verification_messages = {
+            'expired': 'Kod je istekao. Zatražite novi kod.',
+            'missing': 'Kod više nije aktivan. Zatražite novi kod.',
+        }
+        messages.error(
+            request,
+            verification_messages.get(
+                verification_status,
+                'Neispravan kod. Pokušajte ponovo.',
+            ),
+        )
+    return _render_login_page(
+        request,
+        _otp_login_context(
+            email=pending_login.get('email'),
+            recipient=getattr(settings, 'OTP_RECIPIENT', ''),
+            verification_form=verification_form,
+        ),
+    )
+
+
+def _request_login_code(request, login_form: LoginForm):
+    email_address = login_form.cleaned_data['email'].lower()
+    user_role = (
+        User.objects.filter(email__iexact=email_address)
+        .values_list('role', flat=True)
+        .first()
+        or User._meta.get_field('role').default
+    )
+    email_was_sent, email_result = send_login_code(
+        request,
+        email=email_address,
+        role=user_role,
+    )
+    if not email_was_sent:
+        if email_result.get('error') == 'cooldown':
+            messages.error(
+                request,
+                f'Pričekajte {email_result["retry_after_seconds"]} '
+                'sekundi prije slanja novog koda.',
+            )
+            return _render_login_page(request, {
+                'form': login_form,
+                'otp_form': OtpVerifyForm(),
+            }, status=429)
+        error_detail = email_result.get('detail') or email_result.get(
+            'error',
+            'mail_failed',
+        )
+        messages.error(request, f'Nije moguće poslati e-mail: {error_detail}')
+        return _render_login_page(request, {
+            'form': login_form,
+            'otp_form': OtpVerifyForm(),
+        })
+
+    recipient = email_result.get(
+        'recipient',
+        getattr(settings, 'OTP_RECIPIENT', ''),
+    )
+    messages.success(
+        request,
+        f'Kod je poslan na e-mail ({recipient}). Unesite ga ispod.',
+    )
+    return _render_login_page(
+        request,
+        _otp_login_context(email=email_address, recipient=recipient),
+    )
+
+
 @require_http_methods(['GET', 'POST'])
 @ratelimit(key='ip', rate='10/m', method='POST', block=False)
 @with_tenant_schema
@@ -111,94 +219,11 @@ def login_view(request):
 
     pending_login = request.session.get('otp_pending')
     if pending_login and request.method == 'POST' and 'code' in request.POST:
-        verification_form = OtpVerifyForm(request.POST)
-        if verification_form.is_valid():
-            code_is_valid, verification_status = verify_login_code(
-                pending_login['email'],
-                pending_login['role'],
-                verification_form.cleaned_data['code'],
-            )
-            if code_is_valid:
-                user, _ = User.objects.get_or_create(
-                    email=pending_login['email'],
-                    defaults={
-                        'name': pending_login['email'].split('@')[0],
-                        'role': pending_login['role'],
-                    },
-                )
-                user.role = pending_login['role']
-                user.save(update_fields=['role'])
-                ensure_technical_admin_access(user)
-                login(request, user)
-                request.session.pop('otp_pending', None)
-                messages.success(request, f'Dobrodošli, {user.role_label}.')
-                return redirect(_login_destination(request, user))
-            verification_messages = {
-                'expired': 'Kod je istekao. Zatražite novi kod.',
-                'missing': 'Kod više nije aktivan. Zatražite novi kod.',
-            }
-            messages.error(
-                request,
-                verification_messages.get(
-                    verification_status,
-                    'Neispravan kod. Pokušajte ponovo.',
-                ),
-            )
-        return _render_login_page(request, {
-            'otp_mode': True,
-            'otp_form': verification_form,
-            'form': LoginForm(),
-            'email': pending_login.get('email'),
-            'otp_recipient': getattr(settings, 'OTP_RECIPIENT', ''),
-        })
+        return _verify_pending_login(request, pending_login)
 
     login_form = LoginForm(request.POST or None)
     if request.method == 'POST' and login_form.is_valid():
-        email_address = login_form.cleaned_data['email'].lower()
-        user_role = (
-            User.objects.filter(email__iexact=email_address)
-            .values_list('role', flat=True)
-            .first()
-            or User._meta.get_field('role').default
-        )
-        email_was_sent, email_result = send_login_code(
-            request,
-            email=email_address,
-            role=user_role,
-        )
-        if not email_was_sent:
-            if email_result.get('error') == 'cooldown':
-                messages.error(
-                    request,
-                    f'Pričekajte {email_result["retry_after_seconds"]} '
-                    'sekundi prije slanja novog koda.',
-                )
-                return _render_login_page(request, {
-                    'form': login_form,
-                    'otp_form': OtpVerifyForm(),
-                }, status=429)
-            error_detail = email_result.get('detail') or email_result.get(
-                'error',
-                'mail_failed',
-            )
-            messages.error(request, f'Nije moguće poslati e-mail: {error_detail}')
-            return _render_login_page(request, {
-                'form': login_form,
-                'otp_form': OtpVerifyForm(),
-            })
-
-        recipient = email_result.get(
-            'recipient',
-            getattr(settings, 'OTP_RECIPIENT', ''),
-        )
-        messages.success(request, f'Kod je poslan na e-mail ({recipient}). Unesite ga ispod.')
-        return _render_login_page(request, {
-            'otp_mode': True,
-            'otp_form': OtpVerifyForm(),
-            'form': LoginForm(),
-            'email': email_address,
-            'otp_recipient': recipient,
-        })
+        return _request_login_code(request, login_form)
 
     return _render_login_page(request, {
         'form': login_form,

@@ -3,7 +3,7 @@ import re
 from urllib.parse import urlencode
 
 from django.contrib.auth.decorators import login_required
-from django.http import JsonResponse
+from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods, require_POST
@@ -153,55 +153,93 @@ def app_view(request):
     return redirect('pregled:dashboard')
 
 
+def _resolve_admin_page(request, page: str):
+    if page not in REMOVED_PAGE_REDIRECTS:
+        return page, None
+
+    target = REMOVED_PAGE_REDIRECTS[page]
+    if target == 'dashboard':
+        return target, redirect('pastoral:app')
+    if request.method == 'POST':
+        return target, None
+
+    redirect_url = reverse('pastoral:page', kwargs={'page': target})
+    query_parameters = request.GET.copy()
+    if page == 'podsjetnici':
+        query_parameters['view'] = 'reminders'
+    query_string = query_parameters.urlencode()
+    if query_string:
+        redirect_url = f'{redirect_url}?{query_string}'
+    return target, redirect(redirect_url)
+
+
+def _document_action_response(
+    request,
+    page: str,
+    action: str | None,
+    parish_data_service: ParishDataService,
+):
+    if page != 'potvrde':
+        return None
+    if action == 'preview_document':
+        from isprave.services.documents import get_template
+
+        template_id = request.POST.get('template_id', '')
+        document_template = get_template(template_id)
+        query_parameters = {'tpl': template_id, 'preview': '1'}
+        if document_template:
+            for field_name in document_template.get('fields') or []:
+                field_value = request.POST.get(f'field_{field_name}', '')
+                if field_value:
+                    query_parameters[field_name] = field_value
+        return redirect(f'{request.path}?{urlencode(query_parameters)}')
+    if action == 'print_document':
+        return document_print_response(request, parish_data_service)
+    return None
+
+
+def _page_post_response(
+    request,
+    page: str,
+    parish_data_service: ParishDataService,
+):
+    action = request.POST.get('action')
+    document_response = _document_action_response(
+        request,
+        page,
+        action,
+        parish_data_service,
+    )
+    if document_response is not None:
+        return document_response
+    if not handle_page_post(request, page, parish_data_service):
+        return None
+
+    json_response = getattr(request, 'pastoral_json_response', None)
+    if json_response is not None:
+        status = 200 if json_response.get('ok') else 400
+        return JsonResponse(json_response, status=status)
+    return redirect(request.get_full_path())
+
+
 @pastoral_login_required
 @require_http_methods(['GET', 'POST'])
 def admin_page_view(request, page: str):
-    if page in REMOVED_PAGE_REDIRECTS:
-        target = REMOVED_PAGE_REDIRECTS[page]
-        if target == 'dashboard':
-            return redirect('pastoral:app')
-        if request.method == 'GET':
-            redirect_url = reverse('pastoral:page', kwargs={'page': target})
-            query_parameters = request.GET.copy()
-            if page == 'podsjetnici':
-                query_parameters['view'] = 'reminders'
-            query_string = query_parameters.urlencode()
-            if query_string:
-                redirect_url = f'{redirect_url}?{query_string}'
-            return redirect(redirect_url)
-        page = target
-
+    page, removed_page_response = _resolve_admin_page(request, page)
+    if removed_page_response is not None:
+        return removed_page_response
     if page not in ADMIN_PAGES:
-        from django.http import Http404
         raise Http404()
 
     parish_data_service = ParishDataService.for_request(request)
-
     if request.method == 'POST':
-        action = request.POST.get('action')
-
-        if action == 'preview_document' and page == 'potvrde':
-            from isprave.services.documents import get_template
-
-            template_id = request.POST.get('template_id', '')
-            document_template = get_template(template_id)
-            query_parameters = {'tpl': template_id, 'preview': '1'}
-            if document_template:
-                for field_name in document_template.get('fields') or []:
-                    field_value = request.POST.get(f'field_{field_name}', '')
-                    if field_value:
-                        query_parameters[field_name] = field_value
-            return redirect(f'{request.path}?{urlencode(query_parameters)}')
-
-        if action == 'print_document' and page == 'potvrde':
-            return document_print_response(request, parish_data_service)
-
-        if handle_page_post(request, page, parish_data_service):
-            json_response = getattr(request, 'pastoral_json_response', None)
-            if json_response is not None:
-                status = 200 if json_response.get('ok') else 400
-                return JsonResponse(json_response, status=status)
-            return redirect(request.get_full_path())
+        post_response = _page_post_response(
+            request,
+            page,
+            parish_data_service,
+        )
+        if post_response is not None:
+            return post_response
 
     page_context = _build_admin_page_context(
         request,

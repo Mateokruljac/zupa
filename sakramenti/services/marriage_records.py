@@ -194,6 +194,159 @@ def _synchronize_spouses(
     ).exclude(id__in=retained_participant_ids).delete()
 
 
+def _marriage_detail_values(
+    wedding_record: dict,
+    *,
+    couple_name: str,
+    witnesses_name: str,
+    groom_witness_name: str,
+    bride_witness_name: str,
+) -> dict:
+    groom_name, bride_name = _names_from_record(wedding_record)
+    groom_parts = _split_name(groom_name)
+    bride_parts = _split_name(bride_name)
+    groom_witness_parts = _split_name(groom_witness_name)
+    bride_witness_parts = _split_name(bride_witness_name)
+    officiant_parts = _split_name(wedding_record.get('celebrant'))
+    entry_number = wedding_record.get('entryNumber')
+    return {
+        'entry_number': (
+            int(entry_number) if str(entry_number or '').isdigit() else None
+        ),
+        'physical_page': (
+            str(wedding_record.get('physicalPage') or '').strip() or None
+        ),
+        'marriage_date': _parse_optional_date(
+            wedding_record.get('weddingDate')
+        ),
+        'marriage_place': str(
+            wedding_record.get('marriagePlace')
+            or wedding_record.get('church')
+            or ''
+        ).strip(),
+        'groom_first_name': str(
+            wedding_record.get('groomFirstName') or groom_parts[0]
+        ).strip(),
+        'groom_last_name': str(
+            wedding_record.get('groomLastName') or groom_parts[1]
+        ).strip(),
+        'groom_birth_place': str(
+            wedding_record.get('groomBirthPlace') or ''
+        ).strip(),
+        'groom_birth_date': _parse_optional_date(
+            wedding_record.get('groomBirthDate')
+        ),
+        'groom_oib': str(wedding_record.get('groomOib') or '').strip() or None,
+        'groom_religion': str(
+            wedding_record.get('groomReligion') or ''
+        ).strip(),
+        'groom_baptism_date': _parse_optional_date(
+            wedding_record.get('groomBaptismDate')
+        ),
+        'groom_baptism_parish': str(
+            wedding_record.get('groomBaptismParish') or ''
+        ).strip(),
+        'groom_baptism_parish_address': str(
+            wedding_record.get('groomBaptismParishAddress') or ''
+        ).strip(),
+        'groom_residence_address': str(
+            wedding_record.get('groomResidenceAddress') or ''
+        ).strip(),
+        'bride_first_name': str(
+            wedding_record.get('brideFirstName') or bride_parts[0]
+        ).strip(),
+        'bride_last_name': str(
+            wedding_record.get('brideLastName') or bride_parts[1]
+        ).strip(),
+        'bride_birth_place': str(
+            wedding_record.get('brideBirthPlace') or ''
+        ).strip(),
+        'bride_birth_date': _parse_optional_date(
+            wedding_record.get('brideBirthDate')
+        ),
+        'bride_oib': str(wedding_record.get('brideOib') or '').strip() or None,
+        'bride_religion': str(
+            wedding_record.get('brideReligion') or ''
+        ).strip(),
+        'bride_baptism_date': _parse_optional_date(
+            wedding_record.get('brideBaptismDate')
+        ),
+        'bride_baptism_parish': str(
+            wedding_record.get('brideBaptismParish') or ''
+        ).strip(),
+        'bride_baptism_parish_address': str(
+            wedding_record.get('brideBaptismParishAddress') or ''
+        ).strip(),
+        'bride_residence_address': str(
+            wedding_record.get('brideResidenceAddress') or ''
+        ).strip(),
+        'groom_father_first_name': str(
+            wedding_record.get('groomFatherFirstName') or ''
+        ).strip(),
+        'groom_father_last_name': str(
+            wedding_record.get('groomFatherLastName') or ''
+        ).strip(),
+        'groom_mother_first_name': str(
+            wedding_record.get('groomMotherFirstName') or ''
+        ).strip(),
+        'groom_mother_maiden_name': str(
+            wedding_record.get('groomMotherMaidenName') or ''
+        ).strip(),
+        'bride_father_first_name': str(
+            wedding_record.get('brideFatherFirstName') or ''
+        ).strip(),
+        'bride_father_last_name': str(
+            wedding_record.get('brideFatherLastName') or ''
+        ).strip(),
+        'bride_mother_first_name': str(
+            wedding_record.get('brideMotherFirstName') or ''
+        ).strip(),
+        'bride_mother_maiden_name': str(
+            wedding_record.get('brideMotherMaidenName') or ''
+        ).strip(),
+        'groom_witness_first_name': str(
+            wedding_record.get('groomWitnessFirstName')
+            or groom_witness_parts[0]
+        ).strip(),
+        'groom_witness_last_name': str(
+            wedding_record.get('groomWitnessLastName')
+            or groom_witness_parts[1]
+        ).strip(),
+        'bride_witness_first_name': str(
+            wedding_record.get('brideWitnessFirstName')
+            or bride_witness_parts[0]
+        ).strip(),
+        'bride_witness_last_name': str(
+            wedding_record.get('brideWitnessLastName')
+            or bride_witness_parts[1]
+        ).strip(),
+        'officiant_first_name': str(
+            wedding_record.get('officiantFirstName') or officiant_parts[0]
+        ).strip(),
+        'officiant_last_name': str(
+            wedding_record.get('officiantLastName') or officiant_parts[1]
+        ).strip(),
+        'officiant_role': str(
+            wedding_record.get('officiantRole') or ''
+        ).strip(),
+        'notes': str(wedding_record.get('notes') or '').strip() or None,
+        'couple_display_name': couple_name,
+        'contact': str(wedding_record.get('contact') or '').strip(),
+        'preparatory_sessions': int(
+            wedding_record.get('preparatorySessions') or 0
+        ),
+        'documents_complete': bool(wedding_record.get('documentsOk', False)),
+        'witnesses_name': witnesses_name,
+        'groom_witness_name': groom_witness_name,
+        'bride_witness_name': bride_witness_name,
+        'operational_status': str(
+            wedding_record.get('status') or 'planirano'
+        ).strip(),
+        'stipend': _parse_amount(wedding_record.get('stipend')),
+        'stipend_paid': bool(wedding_record.get('stipendPaid', False)),
+    }
+
+
 @with_tenant_schema
 def _synchronize_wedding(parish: Parish, wedding_record: dict) -> SacramentalEvent:
     public_identifier = str(wedding_record.get('id') or '').strip()
@@ -240,63 +393,13 @@ def _synchronize_wedding(parish: Parish, wedding_record: dict) -> SacramentalEve
     details = MarriageDetails.objects.filter(event=wedding_event).first()
     if details is None:
         details = MarriageDetails(event=wedding_event)
-    groom_name, bride_name = _names_from_record(wedding_record)
-    groom_parts = _split_name(groom_name)
-    bride_parts = _split_name(bride_name)
-    groom_witness_parts = _split_name(groom_witness_name)
-    bride_witness_parts = _split_name(bride_witness_name)
-    officiant_parts = _split_name(wedding_record.get('celebrant'))
-    entry_number = wedding_record.get('entryNumber')
-    values = {
-        'entry_number': int(entry_number) if str(entry_number or '').isdigit() else None,
-        'physical_page': str(wedding_record.get('physicalPage') or '').strip() or None,
-        'marriage_date': _parse_optional_date(wedding_record.get('weddingDate')),
-        'marriage_place': str(wedding_record.get('marriagePlace') or wedding_record.get('church') or '').strip(),
-        'groom_first_name': str(wedding_record.get('groomFirstName') or groom_parts[0]).strip(),
-        'groom_last_name': str(wedding_record.get('groomLastName') or groom_parts[1]).strip(),
-        'groom_birth_place': str(wedding_record.get('groomBirthPlace') or '').strip(),
-        'groom_birth_date': _parse_optional_date(wedding_record.get('groomBirthDate')),
-        'groom_oib': str(wedding_record.get('groomOib') or '').strip() or None,
-        'groom_religion': str(wedding_record.get('groomReligion') or '').strip(),
-        'groom_baptism_date': _parse_optional_date(wedding_record.get('groomBaptismDate')),
-        'groom_baptism_parish': str(wedding_record.get('groomBaptismParish') or '').strip(),
-        'groom_baptism_parish_address': str(wedding_record.get('groomBaptismParishAddress') or '').strip(),
-        'groom_residence_address': str(wedding_record.get('groomResidenceAddress') or '').strip(),
-        'bride_first_name': str(wedding_record.get('brideFirstName') or bride_parts[0]).strip(),
-        'bride_last_name': str(wedding_record.get('brideLastName') or bride_parts[1]).strip(),
-        'bride_birth_place': str(wedding_record.get('brideBirthPlace') or '').strip(),
-        'bride_birth_date': _parse_optional_date(wedding_record.get('brideBirthDate')),
-        'bride_oib': str(wedding_record.get('brideOib') or '').strip() or None,
-        'bride_religion': str(wedding_record.get('brideReligion') or '').strip(),
-        'bride_baptism_date': _parse_optional_date(wedding_record.get('brideBaptismDate')),
-        'bride_baptism_parish': str(wedding_record.get('brideBaptismParish') or '').strip(),
-        'bride_baptism_parish_address': str(wedding_record.get('brideBaptismParishAddress') or '').strip(),
-        'bride_residence_address': str(wedding_record.get('brideResidenceAddress') or '').strip(),
-        'groom_father_first_name': str(wedding_record.get('groomFatherFirstName') or '').strip(),
-        'groom_father_last_name': str(wedding_record.get('groomFatherLastName') or '').strip(),
-        'groom_mother_first_name': str(wedding_record.get('groomMotherFirstName') or '').strip(),
-        'groom_mother_maiden_name': str(wedding_record.get('groomMotherMaidenName') or '').strip(),
-        'bride_father_first_name': str(wedding_record.get('brideFatherFirstName') or '').strip(),
-        'bride_father_last_name': str(wedding_record.get('brideFatherLastName') or '').strip(),
-        'bride_mother_first_name': str(wedding_record.get('brideMotherFirstName') or '').strip(),
-        'bride_mother_maiden_name': str(wedding_record.get('brideMotherMaidenName') or '').strip(),
-        'groom_witness_first_name': str(wedding_record.get('groomWitnessFirstName') or groom_witness_parts[0]).strip(),
-        'groom_witness_last_name': str(wedding_record.get('groomWitnessLastName') or groom_witness_parts[1]).strip(),
-        'bride_witness_first_name': str(wedding_record.get('brideWitnessFirstName') or bride_witness_parts[0]).strip(),
-        'bride_witness_last_name': str(wedding_record.get('brideWitnessLastName') or bride_witness_parts[1]).strip(),
-        'officiant_first_name': str(wedding_record.get('officiantFirstName') or officiant_parts[0]).strip(),
-        'officiant_last_name': str(wedding_record.get('officiantLastName') or officiant_parts[1]).strip(),
-        'officiant_role': str(wedding_record.get('officiantRole') or '').strip(),
-        'notes': str(wedding_record.get('notes') or '').strip() or None,
-        'couple_display_name': couple_name, 'contact': str(wedding_record.get('contact') or '').strip(),
-        'preparatory_sessions': int(wedding_record.get('preparatorySessions') or 0),
-        'documents_complete': bool(wedding_record.get('documentsOk', False)),
-        'witnesses_name': witnesses_name, 'groom_witness_name': groom_witness_name,
-        'bride_witness_name': bride_witness_name,
-        'operational_status': str(wedding_record.get('status') or 'planirano').strip(),
-        'stipend': _parse_amount(wedding_record.get('stipend')),
-        'stipend_paid': bool(wedding_record.get('stipendPaid', False)),
-    }
+    values = _marriage_detail_values(
+        wedding_record,
+        couple_name=couple_name,
+        witnesses_name=witnesses_name,
+        groom_witness_name=groom_witness_name,
+        bride_witness_name=bride_witness_name,
+    )
     for name, value in values.items():
         setattr(details, name, value)
     details.save(update_fields=(tuple(values) if details.pk else None))

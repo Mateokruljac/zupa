@@ -1,5 +1,5 @@
-"""Regresijski testovi podsjetnika izvedenih iz obiteljskih uplata."""
-from datetime import date
+"""Regresijski testovi agregacije podsjetnika."""
+from datetime import date, timedelta
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -11,6 +11,132 @@ from pastoral.services.permissions import NAV
 from pastoral.views import REMOVED_PAGE_REDIRECTS
 from ured.services.reminders import collect_reminders
 from ured.services.kalendar import calendar_page_context
+
+
+class ReminderAggregationTests(TestCase):
+    def test_all_supported_sources_keep_their_stable_reminder_contract(self):
+        today = date.today()
+        yesterday = (today - timedelta(days=1)).isoformat()
+        tomorrow = (today + timedelta(days=1)).isoformat()
+        reminders = collect_reminders({
+            'publicSubmissions': [{
+                'id': 'submission1',
+                'status': 'nova',
+                'formType': 'krštenje',
+                'submittedAt': yesterday,
+            }],
+            'tasks': [{
+                'id': 'task1',
+                'title': 'Nazvati obitelj',
+                'due': yesterday,
+                'done': False,
+            }],
+            'intentions': [{
+                'id': 'intention1',
+                'intentionFor': 'Za obitelj',
+                'date': tomorrow,
+                'massTime': '08:00',
+                'stipend': 10,
+                'paid': False,
+            }],
+            'families': [{
+                'id': 'family1',
+                'surname': 'Horvat',
+                'address': 'Glavna 1',
+                'status': 'aktivna',
+                'contributions': [{
+                    'year': today.year,
+                    'category': 'lukno',
+                    'luknoPaid': False,
+                }],
+            }],
+            'visits': [{
+                'id': 'visit1',
+                'scheduled': tomorrow,
+                'purpose': 'Blagoslov',
+                'familyLabel': 'Horvat',
+                'done': False,
+            }],
+            'baptisms': [{
+                'id': 'baptism1',
+                'baptismDate': tomorrow,
+                'childName': 'Ana Horvat',
+            }],
+            'weddings': [{
+                'id': 'wedding1',
+                'weddingDate': tomorrow,
+                'couple': 'Ana & Marko',
+            }],
+            'funerals': [{
+                'id': 'funeral1',
+                'funeralDate': tomorrow,
+                'deceased': 'Ivan Horvat',
+            }],
+            'invoices': [{
+                'id': 'invoice1',
+                'number': 'U-1',
+                'supplierName': 'Dobavljač',
+                'dueDate': yesterday,
+                'total': 100,
+                'paidAmount': 25,
+                'status': 'otvoren',
+            }],
+            'parishDebts': [{
+                'id': 'debt1',
+                'label': 'Obveza',
+                'dueDate': tomorrow,
+                'amount': 50,
+                'paid': False,
+            }],
+        })
+
+        reminders_by_id = {reminder['id']: reminder for reminder in reminders}
+        self.assertEqual(
+            set(reminders_by_id),
+            {
+                'sub_submission1',
+                'task_task1',
+                'nak_intention1',
+                f'lukno_family1_{today.year}',
+                'visit_fam_family1',
+                'visit_visit1',
+                'sac_baptisms_baptism1',
+                'sac_weddings_wedding1',
+                'fun_funeral1',
+                'inv_invoice1',
+                'debt_debt1',
+            },
+        )
+        self.assertEqual(reminders_by_id['inv_invoice1']['sub'], '75.00 € za platiti')
+        self.assertEqual(
+            reminders_by_id['sac_baptisms_baptism1']['href'],
+            'krsenja',
+        )
+        self.assertEqual(
+            [reminder['priority'] for reminder in reminders],
+            sorted(
+                (reminder['priority'] for reminder in reminders),
+                key={'visoka': 0, 'srednja': 1, 'niska': 2}.get,
+            ),
+        )
+
+    def test_completed_paid_and_out_of_range_records_are_excluded(self):
+        far_future = (date.today() + timedelta(days=30)).isoformat()
+        reminders = collect_reminders({
+            'publicSubmissions': [{'id': 'old', 'status': 'obrađena'}],
+            'tasks': [{'id': 'done', 'done': True}],
+            'intentions': [{'id': 'paid', 'stipend': 10, 'paid': True}],
+            'visits': [{'id': 'far', 'scheduled': far_future, 'done': False}],
+            'baptisms': [{'id': 'far', 'baptismDate': far_future}],
+            'invoices': [{
+                'id': 'outgoing',
+                'direction': 'outgoing',
+                'total': 100,
+            }],
+            'parishDebts': [{'id': 'paid', 'amount': 10, 'paid': True}],
+        })
+
+        self.assertEqual(reminders, [])
 
 
 class ContributionReminderTests(TestCase):

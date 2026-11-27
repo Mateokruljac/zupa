@@ -52,6 +52,67 @@ class FamilyCardRejected(Exception):
         self.fields = fields or {}
 
 
+def _current_lukno_status(contributions: list[dict], year: int) -> str:
+    current_contribution = next(
+        (
+            contribution
+            for contribution in contributions
+            if contribution.get('year') == year
+            and is_lukno_contribution(contribution)
+        ),
+        None,
+    )
+    if current_contribution is None:
+        return 'none'
+    return 'paid' if current_contribution.get('luknoPaid') else 'unpaid'
+
+
+def _family_data_gaps(family: dict) -> list[str]:
+    required_fields = (
+        ('phone', 'telefon'),
+        ('email', 'e-mail'),
+        ('streetId', 'teritorijalna pripadnost'),
+    )
+    return [
+        label
+        for field_name, label in required_fields
+        if not family.get(field_name)
+    ]
+
+
+def _member_snapshot(member: dict) -> dict:
+    return {
+        'id': member.get('id') or '',
+        'givenName': member.get('givenName') or '',
+        'surname': member.get('surname') or '',
+        'name': member.get('name') or '',
+        'relation': member.get('relation') or '',
+        'birthDate': member.get('birthDate') or '',
+        'birthYear': str(member.get('birthYear') or ''),
+        'notes': member.get('notes') or '',
+    }
+
+
+def _contribution_snapshot(contribution: dict) -> dict:
+    return {
+        'id': contribution.get('id') or '',
+        'year': int(contribution.get('year') or 0),
+        'category': normalize_contribution_category(
+            contribution.get('category'),
+        ),
+        'categoryLabel': (
+            contribution.get('categoryLabel')
+            or contribution_category_label(contribution.get('category'))
+        ),
+        'luknoAmount': float(contribution.get('luknoAmount') or 0),
+        'luknoPaid': bool(contribution.get('luknoPaid')),
+        'luknoPaidAt': contribution.get('luknoPaidAt') or '',
+        'churchDonation': float(contribution.get('churchDonation') or 0),
+        'donationDate': contribution.get('donationDate') or '',
+        'notes': contribution.get('notes') or '',
+    }
+
+
 def family_card_snapshot(parish_data: dict, family: dict, year: int) -> dict:
     """Podaci koje modal prikazuje za jednu obitelj."""
     streets = {
@@ -68,28 +129,6 @@ def family_card_snapshot(parish_data: dict, family: dict, year: int) -> dict:
         ),
         reverse=True,
     )
-    current_contribution = next(
-        (
-            contribution
-            for contribution in contributions
-            if contribution.get('year') == year
-            and is_lukno_contribution(contribution)
-        ),
-        None,
-    )
-    if current_contribution is None:
-        lukno_status = 'none'
-    elif current_contribution.get('luknoPaid'):
-        lukno_status = 'paid'
-    else:
-        lukno_status = 'unpaid'
-    data_gaps = []
-    if not family.get('phone'):
-        data_gaps.append('telefon')
-    if not family.get('email'):
-        data_gaps.append('e-mail')
-    if not family.get('streetId'):
-        data_gaps.append('teritorijalna pripadnost')
     today = date.today()
     last_visit_on = family.get('lastVisit') or ''
     last_visit_date = parse_iso_date(last_visit_on)
@@ -103,43 +142,20 @@ def family_card_snapshot(parish_data: dict, family: dict, year: int) -> dict:
         'streetId': family.get('streetId') or '',
         'streetName': (street or {}).get('name') or '',
         'pastoralNotes': family.get('pastoralNotes') or '',
-        'dataGaps': data_gaps,
+        'dataGaps': _family_data_gaps(family),
         'currentYear': year,
-        'luknoStatus': lukno_status,
+        'luknoStatus': _current_lukno_status(contributions, year),
         'lastVisitOn': last_visit_on,
         'lastVisitDays': (
             (today - last_visit_date).days if last_visit_date else None
         ),
         'needsPastoralFollowup': _needs_pastoral_followup(family, today),
         'members': [
-            {
-                'id': member.get('id') or '',
-                'givenName': member.get('givenName') or '',
-                'surname': member.get('surname') or '',
-                'name': member.get('name') or '',
-                'relation': member.get('relation') or '',
-                'birthDate': member.get('birthDate') or '',
-                'birthYear': str(member.get('birthYear') or ''),
-                'notes': member.get('notes') or '',
-            }
+            _member_snapshot(member)
             for member in family.get('members') or []
         ],
         'contributions': [
-            {
-                'id': contribution.get('id') or '',
-                'year': int(contribution.get('year') or 0),
-                'category': normalize_contribution_category(
-                    contribution.get('category'),
-                ),
-                'categoryLabel': contribution.get('categoryLabel')
-                or contribution_category_label(contribution.get('category')),
-                'luknoAmount': float(contribution.get('luknoAmount') or 0),
-                'luknoPaid': bool(contribution.get('luknoPaid')),
-                'luknoPaidAt': contribution.get('luknoPaidAt') or '',
-                'churchDonation': float(contribution.get('churchDonation') or 0),
-                'donationDate': contribution.get('donationDate') or '',
-                'notes': contribution.get('notes') or '',
-            }
+            _contribution_snapshot(contribution)
             for contribution in contributions
         ],
         'contributionTotals': contribution_totals(contributions),

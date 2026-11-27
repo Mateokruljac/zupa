@@ -72,14 +72,22 @@ div.breadcrumbs,
 
 .pastoral-admin-group__head {
   padding: 13px 16px;
-  background: var(--pastoral-admin-soft);
+  background: var(--pastoral-admin-primary, #5c2e3a);
   border-bottom: 1px solid #e1d8da;
 }
 
 .pastoral-admin-group__head h2 {
   margin: 0;
-  color: var(--pastoral-admin-primary);
+  padding: 0;
+  background: transparent;
+  color: #fff;
   font-size: 15px;
+}
+
+.pastoral-admin-group__head h2 a,
+.pastoral-admin-group__head h2 a:link,
+.pastoral-admin-group__head h2 a:visited {
+  color: #fff;
 }
 
 .pastoral-admin-group__head p {
