@@ -4,7 +4,7 @@ Domenske aplikacije još razmjenjuju datume i iznose kroz camelCase dictove.
 Ovaj modul drži tolerantna pravila pretvorbe na jednom mjestu kako financije,
 liturgija, ured i evidencija kućanstava ne bi različito tumačili isti unos.
 """
-from datetime import date
+from datetime import date, time
 from decimal import Decimal, InvalidOperation
 
 
@@ -37,9 +37,21 @@ def iso_or_empty(value: date | None) -> str:
     return value.isoformat() if value else ''
 
 
+def parse_iso_time(value) -> time | None:
+    """Čita HH:MM/HH:MM:SS; prazno ili neispravno daje ``None``."""
+    raw = str(value or '').strip()
+    if not raw:
+        return None
+    try:
+        return time.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
 # Kompatibilni nazivi ostaju stabilni tijekom prijelaza grana i deploymenta.
 # Javna imena su kanonski API, a postojeći pozivatelji mogu se prebaciti tek
 # kada je cijela promjena sigurno isporučena kao jedna serija.
 _decimal_amount = decimal_amount
 _parse_iso_date = parse_iso_date
+_parse_iso_time = parse_iso_time
 _iso_or_empty = iso_or_empty

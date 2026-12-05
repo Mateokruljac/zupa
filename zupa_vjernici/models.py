@@ -544,6 +544,8 @@ class PastoralVisit(FCTA):
     )
     family_public_identifier = models.CharField(max_length=64, blank=True)
     scheduled_on = models.DateField(null=True, blank=True)
+    scheduled_time = models.TimeField(null=True, blank=True)
+    duration_minutes = models.PositiveSmallIntegerField(default=60)
     is_done = models.BooleanField(default=False)
     visit_type = models.CharField(max_length=80, blank=True)
     person_name = models.CharField(max_length=160, blank=True)

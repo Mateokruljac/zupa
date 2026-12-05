@@ -1,7 +1,6 @@
 import uuid
 
 from django.contrib import messages
-from django.db import transaction
 from django.http import Http404
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods
@@ -16,6 +15,9 @@ from sakramenti.services.public_forms import (
     build_submission_payload,
     dispatch_public_submission_email,
 )
+from ured.services.public_submission_commands import (
+    create_public_submission_from_payload,
+)
 
 
 PUBLIC_FORM_LABELS = {
@@ -28,21 +30,13 @@ PUBLIC_FORM_LABELS = {
 PUBLIC_FORMS = set(PUBLIC_FORM_LABELS)
 
 
-def _store_public_submission(parish_data_service, submission_payload: dict) -> None:
-    """Atomski dodaje prijavu bez gubitka paralelno zaprimljene prijave.
-
-    ``ParishDataService.save`` usklađuje više ORM kolekcija iz jednog legacy
-    dicta. Zaključavanje parish retka zato mora obuhvatiti load + insert + save,
-    dok se slanje e-maila namjerno odvija tek nakon uspješnog commita.
-    """
-    with transaction.atomic():
-        parish_data_service.lock_for_update()
-        parish_data = parish_data_service.load()
-        parish_data.setdefault('publicSubmissions', []).insert(
-            0,
-            submission_payload,
-        )
-        parish_data_service.save(parish_data)
+def _store_public_submission(parish_data_service, submission_payload: dict):
+    """Spremi prijavu uskom domenskom naredbom prije slanja obavijesti."""
+    return create_public_submission_from_payload(
+        parish=parish_data_service.parish,
+        payload=submission_payload,
+        source='public_portal',
+    )
 
 
 def public_index_view(request):
@@ -76,13 +70,15 @@ def public_form_view(request, form: str):
         if public_form.is_valid():
             submission_payload = build_submission_payload(form, public_form)
             submission_payload['id'] = f'ps_{uuid.uuid4().hex[:8]}'
-            _store_public_submission(parish_data_service, submission_payload)
-
-            email_was_sent, email_result = dispatch_public_submission_email(
-                form,
+            stored_submission = _store_public_submission(
+                parish_data_service,
                 submission_payload,
             )
-            if email_was_sent:
+
+            email_was_queued, email_result = dispatch_public_submission_email(
+                stored_submission,
+            )
+            if email_was_queued:
                 messages.success(
                     request,
                     'Prijava je zaprimljena. Župni ured će vas kontaktirati na navedeni telefon.',

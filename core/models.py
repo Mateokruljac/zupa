@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import date, timedelta
+from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
@@ -341,6 +343,200 @@ class FCTB(TenantBoundModel):
 
     class Meta:
         abstract = True
+
+
+class WorkflowAuditEvent(FCTA):
+    """Nepromjenjiv trag svake domenske promjene poslovnog statusa."""
+
+    class Channel(models.TextChoices):
+        PORTAL = 'portal', 'Portal'
+        API = 'api', 'API'
+        ADMIN = 'admin', 'Tehnička administracija'
+        IMPORT = 'import', 'Import ili export'
+        TASK = 'task', 'Pozadinski posao'
+        INTERNAL = 'internal', 'Interni servis'
+
+    class Outcome(models.TextChoices):
+        SUCCESS = 'success', 'Uspjeh'
+        FAILURE = 'failure', 'Neuspjeh'
+        DENIED = 'denied', 'Odbijeno'
+
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='workflow_audit_events',
+    )
+    model_label = models.CharField(max_length=120, db_index=True)
+    target_id = models.CharField(max_length=100, db_index=True)
+    action = models.CharField(max_length=80, db_index=True)
+    source_status = models.CharField(max_length=80)
+    target_status = models.CharField(max_length=80)
+    correlation_id = models.UUIDField(default=uuid.uuid4, db_index=True)
+    channel = models.CharField(
+        max_length=20,
+        choices=Channel.choices,
+        default=Channel.INTERNAL,
+        db_index=True,
+    )
+    outcome = models.CharField(
+        max_length=20,
+        choices=Outcome.choices,
+        default=Outcome.SUCCESS,
+        db_index=True,
+    )
+    changed_fields = models.JSONField(default=list, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ('-created_at',)
+        indexes = (
+            models.Index(
+                fields=('model_label', 'target_id', 'created_at'),
+                name='workflow_target_time',
+            ),
+        )
+        verbose_name = 'Poslovni audit događaj'
+        verbose_name_plural = 'Poslovni audit događaji'
+
+    def __str__(self):
+        return f'{self.model_label}:{self.target_id} · {self.action}'
+
+    @with_tenant_schema
+    def save(self, *args, **kwargs):
+        if self.pk and type(self).objects.filter(pk=self.pk).exists():
+            raise ValidationError('Audit statusnog prijelaza je nepromjenjiv.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError('Audit statusnog prijelaza se ne smije brisati.')
+
+
+class BackgroundTaskFailure(FCTA):
+    """Konačni neuspjeh odabranog poslovno važnog Celery taska."""
+
+    task_id = models.CharField(max_length=100, unique=True)
+    task_name = models.CharField(max_length=200, db_index=True)
+    tenant_schema = models.CharField(max_length=63, db_index=True)
+    exception_type = models.CharField(max_length=200)
+    error_message = models.TextField()
+    safe_context = models.JSONField(default=dict, blank=True)
+    attempt_count = models.PositiveIntegerField(default=1)
+    is_resolved = models.BooleanField(default=False, db_index=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='resolved_background_task_failures',
+    )
+    resolution_note = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ('is_resolved', '-created_at')
+        indexes = (
+            models.Index(
+                fields=('task_name', 'created_at'),
+                name='bg_failure_task_time',
+            ),
+            models.Index(
+                fields=('is_resolved', 'created_at'),
+                name='bg_failure_status_time',
+            ),
+        )
+        verbose_name = 'Pogreška pozadinskog posla'
+        verbose_name_plural = 'Pogreške pozadinskih poslova'
+
+    def __str__(self):
+        failed_at = (
+            self.created_at.strftime('%d.%m.%Y. %H:%M')
+            if self.created_at
+            else 'nije spremljeno'
+        )
+        return f'{self.task_name} · {failed_at}'
+
+
+class SchedulingResource(SCD1):
+    """Serijalizacijska točka za osobu, lokaciju ili drugi dijeljeni resurs."""
+
+    unified_key_origin_fields = ('resource_type', 'normalized_key')
+
+    resource_type = models.CharField(max_length=40)
+    normalized_key = models.CharField(max_length=240)
+    label = models.CharField(max_length=240, blank=True)
+
+    class Meta:
+        constraints = (
+            models.UniqueConstraint(
+                fields=('resource_type', 'normalized_key'),
+                name='unique_scheduling_resource',
+            ),
+        )
+        ordering = ('resource_type', 'label')
+
+    def __str__(self):
+        return f'{self.resource_type}: {self.label or self.normalized_key}'
+
+
+class ScheduleReservation(FCTA):
+    """Normalizirani vremenski interval jednog izvornog zapisa i resursa."""
+
+    class ConflictLevel(models.TextChoices):
+        INFORMATION = 'information', 'Informacija'
+        WARNING = 'warning', 'Upozorenje uz potvrdu'
+        HARD = 'hard', 'Zabrana'
+
+    resource = models.ForeignKey(
+        SchedulingResource,
+        on_delete=models.CASCADE,
+        related_name='reservations',
+    )
+    starts_at = models.DateTimeField(db_index=True)
+    ends_at = models.DateTimeField(db_index=True)
+    conflict_level = models.CharField(
+        max_length=16,
+        choices=ConflictLevel.choices,
+        default=ConflictLevel.WARNING,
+    )
+    source_model = models.CharField(max_length=120, db_index=True)
+    source_id = models.CharField(max_length=100, db_index=True)
+    title = models.CharField(max_length=255, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    override_confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='confirmed_schedule_overrides',
+    )
+
+    class Meta:
+        constraints = (
+            models.CheckConstraint(
+                condition=models.Q(ends_at__gt=models.F('starts_at')),
+                name='schedule_reservation_positive_interval',
+            ),
+            models.UniqueConstraint(
+                fields=('resource', 'source_model', 'source_id'),
+                name='unique_source_resource_reservation',
+            ),
+        )
+        indexes = (
+            models.Index(
+                fields=('resource', 'starts_at', 'ends_at'),
+                name='schedule_resource_interval',
+            ),
+            models.Index(
+                fields=('source_model', 'source_id'),
+                name='schedule_source_lookup',
+            ),
+        )
+        ordering = ('starts_at', 'resource')
+
+    def __str__(self):
+        return f'{self.title or self.source_model} · {self.starts_at:%d.%m.%Y. %H:%M}'
 
 
 class Settings(SCD1):

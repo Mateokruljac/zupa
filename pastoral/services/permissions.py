@@ -112,6 +112,7 @@ NAV_PAGES = {
     if item.get('type') == 'link'
 }
 KNOWN_NAV_PAGES = NAV_PAGES | FINANCE_PAGES
+SIDEBAR_VISIBILITY_SETTINGS_KEY = 'sidebarVisibility'
 
 
 NAV_PAGE_ALIASES = {
@@ -182,8 +183,60 @@ def group_nav_sections(nav_items: list) -> list:
     return sections
 
 
-def filter_nav(role: str, current_page: str) -> list:
+def sidebar_item_choices() -> tuple:
+    """Grupirani izbori za checkboxe u tehničkoj administraciji."""
+    groups = []
+    current_group = None
+    for item in NAV:
+        if item['type'] == 'label':
+            current_group = [item['text'], []]
+            groups.append(current_group)
+            continue
+        if current_group is None:
+            current_group = ['Ostalo', []]
+            groups.append(current_group)
+        current_group[1].append((item['page'], item['label']))
+    return tuple(
+        (label, tuple(choices))
+        for label, choices in groups
+    )
+
+
+def sidebar_visibility_from_settings(parish_settings: dict | None) -> dict:
+    """Nepostojeće i nove stavke zadano su vidljive radi kompatibilnosti."""
+    stored = (parish_settings or {}).get(SIDEBAR_VISIBILITY_SETTINGS_KEY, {})
+    if not isinstance(stored, dict):
+        stored = {}
+    return {
+        page: stored.get(page, True) is not False
+        for page in NAV_PAGES
+    }
+
+
+def settings_with_sidebar_visibility(
+    parish_settings: dict | None,
+    enabled_pages,
+) -> dict:
+    """Vraća kopiju settings JSON-a s eksplicitnim stanjem svake stavke."""
+    enabled_pages = set(enabled_pages or ())
+    updated_settings = dict(parish_settings or {})
+    updated_settings[SIDEBAR_VISIBILITY_SETTINGS_KEY] = {
+        page: page in enabled_pages
+        for page in sorted(NAV_PAGES)
+    }
+    return updated_settings
+
+
+def filter_nav(
+    role: str,
+    current_page: str,
+    sidebar_visibility: dict | None = None,
+) -> list:
     allowed_modules = set(role_permissions(role))
+    sidebar_visibility = sidebar_visibility or {
+        page: True
+        for page in NAV_PAGES
+    }
     visible_navigation_items = []
     for item in NAV:
         if item['type'] == 'label':
@@ -192,6 +245,8 @@ def filter_nav(role: str, current_page: str) -> list:
                 'hidden': True,
                 'section_id': SECTION_IDS.get(item['text'], item['text'].lower()[:12]),
             })
+            continue
+        if not sidebar_visibility.get(item['page'], True):
             continue
         if item['page'] == 'financijska-izvjestaja':
             resolved_page = finance_sidebar_page(role)

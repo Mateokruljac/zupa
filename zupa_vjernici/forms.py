@@ -159,6 +159,24 @@ class VisitForm(forms.Form):
         label='Datum posjeta',
         widget=forms.DateInput(attrs={'type': 'date', **_WIDGET}),
     )
+    scheduled_time = forms.TimeField(
+        label='Vrijeme',
+        required=False,
+        widget=forms.TimeInput(attrs={'type': 'time', **_WIDGET}),
+    )
+    duration_minutes = forms.IntegerField(
+        label='Trajanje (min)',
+        min_value=1,
+        max_value=720,
+        initial=60,
+        widget=forms.NumberInput(attrs={**_WIDGET, 'min': 1}),
+    )
+    priest = forms.CharField(
+        label='Svećenik / posjetitelj',
+        max_length=160,
+        required=False,
+        widget=forms.TextInput(attrs=_WIDGET),
+    )
     person = forms.CharField(
         label='Osoba',
         max_length=120,
@@ -198,5 +216,9 @@ class VisitForm(forms.Form):
         label='Napomena',
         required=False,
         widget=forms.Textarea(attrs={'rows': 3, **_WIDGET}),
+    )
+    confirm_conflicts = forms.BooleanField(
+        label='Potvrđujem upozorenje o preklopu termina',
+        required=False,
     )
 

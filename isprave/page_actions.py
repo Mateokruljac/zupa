@@ -17,6 +17,12 @@ from isprave.forms import (
     RegistryRecordForm,
 )
 from isprave.services.registry_entry_records import synchronize_registry_entry
+from isprave.services.template_schema import (
+    attach_template_fields,
+    extract_custom_values,
+    template_version_by_id,
+    template_version_for_register_book,
+)
 from sakramenti.services.baptism_records import synchronize_baptism_record
 from sakramenti.services.sacrament_mutations import (
     add_sacrament_record,
@@ -158,18 +164,47 @@ def _find_registry_book(parish_data: dict, registry_book_id: str) -> dict | None
     )
 
 
-def _registry_record_form(post_data, registry_type: str, registry_year: int):
+def _registry_source_record(
+    parish_data: dict,
+    registry_type: str,
+    source_identifier: str,
+) -> dict | None:
+    collection_name = {
+        'krštenja': 'baptisms',
+        'vjenčanja': 'weddings',
+        'umrli': 'funerals',
+    }.get(registry_type, 'registryEntries')
+    return next((
+        record for record in parish_data.get(collection_name, [])
+        if record.get('id') == source_identifier
+    ), None)
+
+
+def _registry_record_form(
+    post_data,
+    registry_type: str,
+    registry_year: int,
+    template_version=None,
+    *,
+    initial_values=None,
+):
     form_options = {'selected_year': registry_year}
     if registry_type == 'krštenja':
-        return BaptismRegistryForm(post_data, **form_options)
-    if registry_type == 'vjenčanja':
-        return MarriageRegistryForm(post_data, **form_options)
-    if registry_type == 'umrli':
-        return FuneralRegistryForm(post_data, **form_options)
-    return RegistryRecordForm(
-        post_data,
-        registry_type=registry_type,
-        **form_options,
+        form = BaptismRegistryForm(post_data, **form_options)
+    elif registry_type == 'vjenčanja':
+        form = MarriageRegistryForm(post_data, **form_options)
+    elif registry_type == 'umrli':
+        form = FuneralRegistryForm(post_data, **form_options)
+    else:
+        form = RegistryRecordForm(
+            post_data,
+            registry_type=registry_type,
+            **form_options,
+        )
+    return attach_template_fields(
+        form,
+        template_version,
+        initial_values=initial_values,
     )
 
 
@@ -212,11 +247,13 @@ def _add_registry_record_to_data(
     registry_type: str,
     cleaned_data: dict,
 ) -> tuple[dict | None, dict | None]:
+    template_values = dict(cleaned_data.get('_templateValues') or {})
     baptism_record = None
     registry_source_record = None
     if registry_type == 'krštenja':
         baptism_record = add_sacrament_record(parish_data, 'baptisms', {
             **_baptism_registry_payload(cleaned_data),
+            '_templateValues': template_values,
             'status': 'upisano',
             'stipend': 0,
             'stipendPaid': False,
@@ -227,6 +264,7 @@ def _add_registry_record_to_data(
             'weddings',
             {
                 **_marriage_registry_payload(cleaned_data),
+                '_templateValues': template_values,
                 'status': 'upisano',
                 'stipend': 0,
                 'stipendPaid': False,
@@ -238,6 +276,7 @@ def _add_registry_record_to_data(
             'funerals',
             {
                 **_funeral_registry_payload(cleaned_data),
+                '_templateValues': template_values,
                 'status': 'upisano',
                 'stipend': 0,
                 'stipendPaid': False,
@@ -256,6 +295,7 @@ def _add_registry_record_to_data(
             'place': cleaned_data.get('place') or '',
             'celebrant': cleaned_data.get('celebrant') or '',
             'status': cleaned_data.get('status') or 'upisano',
+            '_templateValues': template_values,
         })
     return baptism_record, registry_source_record
 
@@ -266,26 +306,36 @@ def _update_registry_record_in_data(
     registry_type: str,
     cleaned_data: dict,
 ) -> bool:
+    template_values = dict(cleaned_data.get('_templateValues') or {})
     if registry_type == 'krštenja':
         return update_sacrament_record(
             parish_data,
             'baptisms',
             source_identifier,
-            _baptism_registry_payload(cleaned_data),
+            {
+                **_baptism_registry_payload(cleaned_data),
+                '_templateValues': template_values,
+            },
         )
     if registry_type == 'vjenčanja':
         return update_sacrament_record(
             parish_data,
             'weddings',
             source_identifier,
-            _marriage_registry_payload(cleaned_data),
+            {
+                **_marriage_registry_payload(cleaned_data),
+                '_templateValues': template_values,
+            },
         )
     if registry_type == 'umrli':
         return update_sacrament_record(
             parish_data,
             'funerals',
             source_identifier,
-            _funeral_registry_payload(cleaned_data),
+            {
+                **_funeral_registry_payload(cleaned_data),
+                '_templateValues': template_values,
+            },
         )
     return update_sacrament_record(
         parish_data,
@@ -300,6 +350,7 @@ def _update_registry_record_in_data(
                 registry_type,
             ).isoformat(),
             'place': cleaned_data.get('place') or '',
+            '_templateValues': template_values,
         },
     )
 
@@ -406,16 +457,22 @@ def _add_registry_record_action(
         return
 
     registry_type = registry_book.get('type', 'ostalo')
+    template_version = template_version_for_register_book(
+        parish_data_service.parish,
+        registry_book_id,
+    )
     registry_record_form = _registry_record_form(
         request.POST,
         registry_type,
         registry_year,
+        template_version,
     )
     if not registry_record_form.is_valid():
         messages.error(request, 'Provjerite obvezna polja novog zapisa.')
         return
 
     cleaned_data = registry_record_form.cleaned_data
+    cleaned_data['_templateValues'] = extract_custom_values(registry_record_form)
     record_date = _registry_record_date(cleaned_data, registry_type)
     if record_date.year != registry_year:
         messages.error(
@@ -466,6 +523,7 @@ def _add_registry_record_action(
                     registry_type,
                     registry_source_record['id'],
                     cleaned_data.get('registry_number') or '',
+                    custom_values=cleaned_data['_templateValues'],
                     actor=request.user,
                 )
     except ValidationError as validation_error:
@@ -490,15 +548,30 @@ def _update_registry_record_action(
         return
 
     registry_type = registry_book.get('type', 'ostalo')
+    template_version = template_version_for_register_book(
+        parish_data_service.parish,
+        registry_book_id,
+    )
+    existing_source_record = _registry_source_record(
+        parish_data,
+        registry_type,
+        source_identifier,
+    )
+    if existing_source_record:
+        template_version = template_version_by_id(
+            existing_source_record.get('templateVersionId')
+        ) or template_version
     registry_record_form = _registry_record_form(
         request.POST,
         registry_type,
         registry_year,
+        template_version,
     )
     if not registry_record_form.is_valid():
         messages.error(request, 'Provjerite unesene podatke zapisa.')
         return
     cleaned_data = registry_record_form.cleaned_data
+    cleaned_data['_templateValues'] = extract_custom_values(registry_record_form)
     record_date = _registry_record_date(cleaned_data, registry_type)
     if record_date.year != registry_year:
         messages.error(
@@ -538,6 +611,7 @@ def _update_registry_record_action(
                     registry_type,
                     source_identifier,
                     '',
+                    custom_values=cleaned_data['_templateValues'],
                     actor=request.user,
                 )
     except ValidationError as validation_error:

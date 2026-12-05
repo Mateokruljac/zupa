@@ -68,7 +68,11 @@ def attach_visit_forms(
 ) -> None:
     parish_data = parish_data_service.load()
     families = parish_data.get('families', [])
-    visit_initial_values = {'scheduled': parish_data_service.today_iso()}
+    visit_initial_values = {
+        'scheduled': parish_data_service.today_iso(),
+        'duration_minutes': 60,
+        'priest': parish_data_service.load_settings().get('pastor', ''),
+    }
     family_id = request.GET.get('family') or request.GET.get('family_id')
     if family_id:
         selected_family = next(
@@ -107,6 +111,9 @@ def attach_visit_forms(
     page_context['selected_visit'] = selected_visit
     page_context['visit_form'] = VisitForm(initial={
         'scheduled': selected_visit.get('scheduled'),
+        'scheduled_time': selected_visit.get('scheduledTime') or None,
+        'duration_minutes': selected_visit.get('durationMinutes') or 60,
+        'priest': selected_visit.get('priest', ''),
         'person': selected_visit.get('person', ''),
         'visit_type': selected_visit.get('type', 'obitelj'),
         'address': selected_visit.get('address', ''),

@@ -87,12 +87,16 @@ class Command(BaseCommand):
                 'name': email,
                 'role': 'zupnik',
                 'is_staff': True,
-                'is_superuser': True,
+                'is_superuser': False,
             },
         )
+        if user.is_platform_owner:
+            raise CommandError(
+                'Platform owner se ne smije pretvoriti u običnog tenant korisnika.'
+            )
         user.set_password(password)
         user.is_staff = True
-        user.is_superuser = True
+        user.is_superuser = False
         user.save()
         action = 'kreiran' if created else 'ažuriran'
         self.stdout.write(f'Korisnik {email} {action} u schemi {connection.schema_name}.')

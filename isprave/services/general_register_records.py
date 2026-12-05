@@ -28,7 +28,7 @@ def _parse_required_date(raw_value) -> date:
 def relational_general_entries_as_dictionaries(parish: Parish) -> list[dict]:
     entries = GeneralRegisterEntry.objects.filter(
         register_book_year__register_book__parish=parish,
-    ).select_related('register_book_year__register_book')
+    ).select_related('register_book_year__register_book', 'template_version')
     return [
         {
             'id': entry.public_identifier,
@@ -40,6 +40,10 @@ def relational_general_entries_as_dictionaries(parish: Parish) -> list[dict]:
             'place': entry.place,
             'celebrant': entry.responsible_name,
             'status': entry.operational_status,
+            '_templateValues': dict(entry.custom_values or {}),
+            'templateVersionId': (
+                str(entry.template_version_id) if entry.template_version_id else ''
+            ),
         }
         for entry in entries
     ]
@@ -81,6 +85,16 @@ def reconcile_general_register_entries(
             register_book_year=register_book_year,
             public_identifier=public_identifier,
         ).first()
+        template_version = (
+            existing_entry.template_version
+            if existing_entry and existing_entry.template_version_id
+            else register_book.template_version
+        )
+        custom_values = (
+            dict(entry_record.get('_templateValues') or {})
+            if '_templateValues' in entry_record
+            else dict(existing_entry.custom_values or {}) if existing_entry else {}
+        )
         registry_reference = str(entry_record.get('registryNo') or '').strip()
         if not registry_reference and existing_entry:
             registry_reference = existing_entry.registry_reference
@@ -105,6 +119,8 @@ def reconcile_general_register_entries(
                 'operational_status': str(
                     entry_record.get('status') or 'upisano'
                 ).strip(),
+                'template_version': template_version,
+                'custom_values': custom_values,
             },
         )
         retained_entry_ids.append(entry.id)

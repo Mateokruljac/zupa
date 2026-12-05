@@ -82,6 +82,7 @@ def get_masses_for_date(data: dict, iso: str) -> list[dict]:
             continue
         slots.append({
             'time': time,
+            'durationMinutes': entry.get('durationMinutes') or 60,
             'location': entry.get('location') or '',
             'notes': entry.get('notes') or '',
             'scheduleId': entry.get('id'),

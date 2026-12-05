@@ -170,6 +170,21 @@
         {{ visit_form.scheduled }}
         {{ visit_form.scheduled.errors }}
       </div>
+      <div class="visit-form-field">
+        <label for="{{ visit_form.scheduled_time.id_for_label }}">{{ visit_form.scheduled_time.label }}</label>
+        {{ visit_form.scheduled_time }}
+        {{ visit_form.scheduled_time.errors }}
+      </div>
+      <div class="visit-form-field">
+        <label for="{{ visit_form.duration_minutes.id_for_label }}">{{ visit_form.duration_minutes.label }}</label>
+        {{ visit_form.duration_minutes }}
+        {{ visit_form.duration_minutes.errors }}
+      </div>
+      <div class="visit-form-field">
+        <label for="{{ visit_form.priest.id_for_label }}">{{ visit_form.priest.label }}</label>
+        {{ visit_form.priest }}
+        {{ visit_form.priest.errors }}
+      </div>
       <div class="visit-form-field visit-person-field">
         <label for="{{ visit_form.person.id_for_label }}">{{ visit_form.person.label }}</label>
         <div class="visit-person-picker">
@@ -192,6 +207,10 @@
         <label for="{{ visit_form.report.id_for_label }}">{{ visit_form.report.label }}</label>
         {{ visit_form.report }}
         {{ visit_form.report.errors }}
+      </div>
+      <div class="visit-form-field visit-form-field--wide">
+        <label>{{ visit_form.confirm_conflicts }} {{ visit_form.confirm_conflicts.label }}</label>
+        {{ visit_form.confirm_conflicts.errors }}
       </div>
     </div>
     <footer>

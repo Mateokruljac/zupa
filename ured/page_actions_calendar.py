@@ -6,6 +6,8 @@ import uuid
 
 from django.contrib import messages
 
+from core.scheduling import SchedulingConflict, release_resources
+from pastoral.services.resource_availability import reserve_calendar_event
 from ured.forms import EventForm, TaskForm
 from django_multitenant.schema import with_tenant_schema
 
@@ -43,6 +45,19 @@ def _event_conflicts(
     )
 
 
+def _show_scheduling_conflict(request, error: SchedulingConflict) -> None:
+    if error.confirmation_required:
+        messages.warning(
+            request,
+            'Odgovorna osoba već ima termin. Označite potvrdu preklopa i spremite ponovno.',
+        )
+    else:
+        messages.error(
+            request,
+            'Prostor nije dostupan u odabranom vremenskom intervalu.',
+        )
+
+
 @with_tenant_schema
 def _update_calendar_event(
     request,
@@ -68,29 +83,38 @@ def _update_calendar_event(
         else ''
     )
     event_place = cleaned_data.get('place') or ''
-    if _event_conflicts(
-        parish_events,
-        event_id,
-        event_date,
-        event_time,
-        event_place,
-    ):
-        messages.error(
-            request,
-            'U istom prostoru već postoji događaj u odabranom terminu.',
+    try:
+        conflicts = reserve_calendar_event(
+            event_id=event_id,
+            title=cleaned_data['title'],
+            event_date=cleaned_data['event_date'],
+            event_time=cleaned_data.get('event_time'),
+            end_time=cleaned_data.get('end_time'),
+            place=event_place,
+            owner=cleaned_data['owner'],
+            actor=request.user,
+            confirm_warnings=cleaned_data.get('confirm_conflicts', False),
         )
+    except SchedulingConflict as error:
+        _show_scheduling_conflict(request, error)
         return
 
     selected_event.update({
         'title': cleaned_data['title'],
         'date': event_date,
         'time': event_time,
+        'endTime': (
+            cleaned_data['end_time'].strftime('%H:%M')
+            if cleaned_data.get('end_time') else ''
+        ),
         'place': event_place,
         'type': cleaned_data['event_type'],
         'owner': cleaned_data['owner'],
         'notes': cleaned_data.get('notes') or '',
     })
     parish_data_service.save(parish_data)
+    if conflicts:
+        messages.info(request, 'Termin je spremljen uz evidentirani dopušteni preklop.')
     messages.success(request, 'Događaj je spremljen.')
 
 
@@ -172,30 +196,40 @@ def _add_calendar_event(
         else ''
     )
     place = cleaned_data.get('place') or ''
-    if _event_conflicts(
-        parish_data.get('events', []),
-        '',
-        event_date,
-        event_time,
-        place,
-    ):
-        messages.error(
-            request,
-            'U istom prostoru već postoji događaj u odabranom terminu.',
+    event_id = f"e_{uuid.uuid4().hex[:8]}"
+    try:
+        conflicts = reserve_calendar_event(
+            event_id=event_id,
+            title=cleaned_data['title'],
+            event_date=cleaned_data['event_date'],
+            event_time=cleaned_data.get('event_time'),
+            end_time=cleaned_data.get('end_time'),
+            place=place,
+            owner=cleaned_data['owner'],
+            actor=request.user,
+            confirm_warnings=cleaned_data.get('confirm_conflicts', False),
         )
+    except SchedulingConflict as error:
+        _show_scheduling_conflict(request, error)
         return
 
     parish_data.setdefault('events', []).append({
-        'id': f"e_{uuid.uuid4().hex[:8]}",
+        'id': event_id,
         'title': cleaned_data['title'],
         'date': event_date,
         'time': event_time,
+        'endTime': (
+            cleaned_data['end_time'].strftime('%H:%M')
+            if cleaned_data.get('end_time') else ''
+        ),
         'place': place,
         'type': cleaned_data['event_type'],
         'owner': cleaned_data['owner'],
         'notes': cleaned_data.get('notes') or '',
     })
     parish_data_service.save(parish_data)
+    if conflicts:
+        messages.info(request, 'Termin je spremljen uz evidentirani dopušteni preklop.')
     messages.success(
         request,
         'Župni događaj dodan u zajednički kalendar.',
@@ -220,6 +254,10 @@ def _delete_calendar_event(
     parish_data_service: ParishDataService,
 ) -> None:
     event_id = request.POST.get('event_id', '')
+    release_resources(
+        source_model='ured.parishcalendarevent',
+        source_id=event_id,
+    )
     parish_data['events'] = [
         parish_event
         for parish_event in parish_data.get('events', [])

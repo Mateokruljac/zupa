@@ -8,22 +8,19 @@ from django.db import transaction
 
 from pastoral.models import Parish
 from pastoral.fixtures.demo_data import DEMO_PARISH_DATA
+from pastoral.services.tenant_settings import (
+    DEFAULT_TENANT_SETTINGS,
+    TenantSettingsService,
+)
 from django_multitenant.schema import with_tenant_schema
 
 DEFAULT_SETTINGS = {
     '_parishId': 'bdm-slavonski-brod',
-    'name': 'Župa Blažene Djevice Marije',
-    'shortName': 'Bl. Djevice Marije',
-    'city': 'Slavonski Brod',
-    'diocese': 'Đakovačko-osječka nadbiskupija',
-    'pastor': 'vlč. Krunoslav Karas',
-    'phone': '+385 35 000 000',
-    'email': 'ured@zupa-bdm-sb.hr',
+    **DEFAULT_TENANT_SETTINGS,
     'theme': {'primary': '#5c2e3a', 'accent': '#b8922a'},
     'primaryColor': '#5c2e3a',
     'accentColor': '#b8922a',
     'colorScheme': 'light',
-    'defaultMassIntentionStipend': 0,
 }
 
 
@@ -32,16 +29,17 @@ def _load_fixture():
 
 
 class ParishDataService:
-    def __init__(self, parish: Parish | None = None):
+    def __init__(self, parish: Parish | None = None, actor=None):
         self.parish = parish or self.get_or_create_parish()
+        self.actor = actor
 
     @classmethod
     def for_request(cls, request) -> 'ParishDataService':
         """Župa iz request.parish; django-tenantsov request.tenant nije Parish."""
         parish = getattr(request, 'parish', None)
         if isinstance(parish, Parish):
-            return cls(parish)
-        return cls()
+            return cls(parish, actor=request.user)
+        return cls(actor=request.user)
 
     @with_tenant_schema
     def lock_for_update(self) -> None:
@@ -135,7 +133,76 @@ class ParishDataService:
             self.parish
         )
         normalize_parish_data(parish_data)
+        self._attach_workflow_actions(parish_data)
         return parish_data
+
+    @with_tenant_schema
+    def _attach_workflow_actions(self, parish_data: dict) -> None:
+        """Frontend dobiva samo naredbe dopuštene stanjem i ovlašću korisnika."""
+        from core.workflows import available_transition_payloads
+        from isprave.models import RegisterBook, RegisterEntry
+        from liturgija.models import BulletinIssue
+        from sakramenti.models import SacramentalEvent
+        from ured.models import PublicSubmission
+
+        def attach(records, instances, *, key='public_identifier'):
+            indexed = {str(getattr(instance, key)): instance for instance in instances}
+            for record in records or []:
+                instance = indexed.get(str(record.get('id') or ''))
+                record['allowedActions'] = (
+                    available_transition_payloads(instance, actor=self.actor)
+                    if instance else []
+                )
+
+        sacrament_collections = ('baptisms', 'weddings', 'funerals', 'anointing')
+        sacrament_ids = {
+            str(record.get('id'))
+            for collection_name in sacrament_collections
+            for record in parish_data.get(collection_name, [])
+            if record.get('id')
+        }
+        sacramental_events = list(SacramentalEvent.objects.filter(
+            parish=self.parish,
+            public_identifier__in=sacrament_ids,
+        ))
+        for collection_name in sacrament_collections:
+            attach(parish_data.get(collection_name), sacramental_events)
+
+        register_entries = {
+            entry.event.public_identifier: entry
+            for entry in RegisterEntry.objects.filter(
+                parish=self.parish,
+                event__public_identifier__in=sacrament_ids,
+            ).select_related('event')
+        }
+        for collection_name in sacrament_collections:
+            for record in parish_data.get(collection_name, []):
+                entry = register_entries.get(str(record.get('id') or ''))
+                record['registerEntryAllowedActions'] = (
+                    available_transition_payloads(entry, actor=self.actor)
+                    if entry else []
+                )
+
+        attach(
+            parish_data.get('registryBooks'),
+            RegisterBook.objects.filter(parish=self.parish),
+        )
+        attach(
+            parish_data.get('publicSubmissions'),
+            PublicSubmission.objects.filter(parish=self.parish),
+        )
+        attach(
+            parish_data.get('zupniListicIssues'),
+            BulletinIssue.objects.all(),
+            key='id',
+        )
+        parish_data['parishWorkflow'] = {
+            'status': self.parish.lifecycle_status,
+            'allowedActions': available_transition_payloads(
+                self.parish,
+                actor=self.actor,
+            ),
+        }
 
     @with_tenant_schema
     def save(self, parish_data: dict) -> None:
@@ -196,31 +263,18 @@ class ParishDataService:
 
     @with_tenant_schema
     def load_settings(self) -> dict:
-        from core.models import Settings
-
-        merged = {**DEFAULT_SETTINGS, **(self.parish.settings or {})}
-        for theme_key in Settings.THEME_SETTING_KEYS:
-            merged.pop(theme_key, None)
-        jurisdiction_name = self.parish.diocese_display_name()
-        if jurisdiction_name:
-            merged['diocese'] = jurisdiction_name
-        merged['_parishId'] = self.parish.slug
-        merged.update(Settings.load_platform_color())
-        return merged
+        return TenantSettingsService(self.parish).load()
 
     @with_tenant_schema
     def save_settings(self, parish_settings: dict) -> None:
-        from core.models import Settings
+        TenantSettingsService(self.parish).save(parish_settings)
+        self.parish.refresh_from_db()
 
-        Settings.save_platform_color(parish_settings)
-        stored_settings = {
-            key: value
-            for key, value in parish_settings.items()
-            if key not in Settings.THEME_SETTING_KEYS
-        }
-        stored_settings['_parishId'] = self.parish.slug
-        self.parish.settings = stored_settings
-        self.parish.save(update_fields=['settings', 'updated_at'])
+    @with_tenant_schema
+    def update_appearance_settings(self, appearance: dict) -> dict:
+        updated = TenantSettingsService(self.parish).update_appearance(appearance)
+        self.parish.refresh_from_db()
+        return updated
 
     @with_tenant_schema
     def reset_demo(self) -> list[dict]:

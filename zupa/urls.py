@@ -5,7 +5,10 @@ from django.contrib.staticfiles.urls import staticfiles_urlpatterns
 from django.urls import include, path
 
 from pastoral import views as pastoral_views
+from zupa import error_views, health
 
+handler400 = 'zupa.error_views.bad_request'
+handler403 = 'zupa.error_views.permission_denied'
 handler404 = 'zupa.error_views.page_not_found'
 handler500 = 'zupa.error_views.server_error'
 
@@ -15,6 +18,7 @@ admin.site.index_title = 'Kontrola sustava i podatkovne jezgre'
 admin.site.site_url = '/app/'
 
 urlpatterns = [
+    path('health/live/', health.live, name='health_live'),
     # Pregled — nadzorna ploča na /app/ (ispred pastoral shella).
     path('', include('pregled.urls')),
     # Domenske aplikacije — vlastiti namespace (financije:, liturgija:, …).
@@ -41,3 +45,10 @@ if settings.DEBUG:
     # pojedinih Django aplikacija, ne samo iz projektnog static direktorija.
     urlpatterns += staticfiles_urlpatterns()
     urlpatterns.append(path('__debug__/', include('debug_toolbar.urls')))
+    urlpatterns.append(
+        path(
+            '__errors__/<int:status_code>/',
+            error_views.error_preview,
+            name='error_preview',
+        )
+    )

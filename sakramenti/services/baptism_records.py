@@ -5,7 +5,11 @@ from decimal import Decimal, InvalidOperation
 import re
 
 from django.db import transaction
+from django.utils import timezone
 
+from core.workflows import perform_transition
+from core.utils import parse_iso_time
+from pastoral.services.resource_availability import reserve_sacramental_event
 from sakramenti.models import (
     BaptismDetails,
     EventParticipant,
@@ -166,6 +170,8 @@ def get_compatibility_template_version() -> RegisterTemplateVersion:
         version_number=1,
         defaults={
             'status': RegisterTemplateVersion.Status.PUBLISHED,
+            'effective_from': timezone.localdate(),
+            'published_at': timezone.now(),
             'field_schema': [
                 {'code': 'recipient', 'label': 'Krštenik', 'source': 'participant:recipient'},
                 {'code': 'parents', 'label': 'Roditelji', 'source': 'participant:parent'},
@@ -324,12 +330,20 @@ def _synchronize_register_entry(
     template_version: RegisterTemplateVersion,
     actor=None,
 ) -> None:
-    register_entry = getattr(event, 'register_entry', None)
+    register_entry = RegisterEntry.objects.filter(event=event).first()
     baptism_date = parse_iso_date(baptism_record.get('baptismDate'))
     if baptism_date is None:
-        if register_entry:
-            register_entry.status = RegisterEntry.Status.CANCELLED
-            register_entry.save(update_fields=('status', 'updated_at'))
+        if register_entry and register_entry.status in {
+            RegisterEntry.Status.DRAFT,
+            RegisterEntry.Status.CONFIRMED,
+            RegisterEntry.Status.LEGACY_IMPORTED,
+        }:
+            perform_transition(
+                register_entry,
+                'cancel',
+                actor=actor,
+                metadata={'source': 'baptism_synchronization'},
+            )
         return
 
     register_book_year, _ = RegisterBookYear.objects.get_or_create(
@@ -371,23 +385,31 @@ def _synchronize_register_entry(
             page_number=str(baptism_record.get('physicalPage') or ''),
             entry_date=baptism_date,
             status=RegisterEntry.Status.DRAFT,
+            custom_values=dict(baptism_record.get('_templateValues') or {}),
             created_by=_authenticated_actor(actor),
             updated_by=_authenticated_actor(actor),
         )
     else:
         register_entry.register_book_year = register_book_year
-        register_entry.template_version = template_version
         register_entry.entry_number = entry_number
         register_entry.entry_reference = entry_reference
         register_entry.page_number = str(baptism_record.get('physicalPage') or '')
         register_entry.entry_date = baptism_date
         if register_entry.status == RegisterEntry.Status.CANCELLED:
-            register_entry.status = RegisterEntry.Status.DRAFT
+            perform_transition(
+                register_entry,
+                'reopen',
+                actor=actor,
+                metadata={'source': 'baptism_synchronization'},
+            )
         register_entry.updated_by = _authenticated_actor(actor)
+        register_entry.custom_values = dict(
+            baptism_record.get('_templateValues') or {}
+        )
         register_entry.save(update_fields=(
-            'register_book_year', 'template_version', 'entry_number',
+            'register_book_year', 'entry_number',
             'entry_reference', 'page_number', 'entry_date', 'status',
-            'updated_by', 'updated_at',
+            'custom_values', 'updated_by', 'updated_at',
         ))
     if entry_number and register_book_year.next_entry_number <= entry_number:
         register_book_year.next_entry_number = entry_number + 1
@@ -429,15 +451,24 @@ def synchronize_baptism_record(
         )
 
     event.event_date = parse_iso_date(baptism_record.get('baptismDate'))
+    event.event_time = parse_iso_time(
+        baptism_record.get('baptismTime') or baptism_record.get('time')
+    )
+    event.duration_minutes = max(1, int(baptism_record.get('durationMinutes') or 60))
     event.place_name = baptism_record.get('baptismPlace') or ''
     event.minister_name = baptism_record.get('celebrant') or ''
     event.liturgical_tradition = parish.default_liturgical_tradition
     event.canonical_tradition = parish.canonical_tradition_for_events()
     if event.status == SacramentalEvent.Status.CANCELLED:
-        event.status = SacramentalEvent.Status.DRAFT
+        perform_transition(
+            event,
+            'reopen',
+            actor=actor,
+            metadata={'source': 'baptism_synchronization'},
+        )
     event.updated_by = _authenticated_actor(actor)
     event.save(update_fields=(
-        'event_date', 'place_name', 'minister_name', 'liturgical_tradition',
+        'event_date', 'event_time', 'duration_minutes', 'place_name', 'minister_name', 'liturgical_tradition',
         'canonical_tradition', 'status', 'updated_by', 'updated_at',
     ))
 
@@ -463,6 +494,7 @@ def synchronize_baptism_record(
         parish, event, baptism_record, register_book,
         template_version, actor=actor,
     )
+    reserve_sacramental_event(event, actor=actor, confirm_warnings=True)
     RegistryAuditEvent.objects.create(
         parish=parish,
         actor=_authenticated_actor(actor),
@@ -492,14 +524,30 @@ def cancel_synchronized_baptism(
     ).select_related('register_entry').first()
     if event is None:
         return False
-    event.status = SacramentalEvent.Status.CANCELLED
-    event.updated_by = _authenticated_actor(actor)
-    event.save(update_fields=('status', 'updated_by', 'updated_at'))
-    register_entry = getattr(event, 'register_entry', None)
+    if event.status in {
+        SacramentalEvent.Status.DRAFT,
+        SacramentalEvent.Status.CONFIRMED,
+        SacramentalEvent.Status.LEGACY_IMPORTED,
+    }:
+        event = perform_transition(
+            event,
+            'cancel',
+            actor=actor,
+            metadata={'source': 'baptism_synchronization'},
+        )
+    register_entry = RegisterEntry.objects.filter(event=event).first()
     if register_entry:
-        register_entry.status = RegisterEntry.Status.CANCELLED
-        register_entry.updated_by = event.updated_by
-        register_entry.save(update_fields=('status', 'updated_by', 'updated_at'))
+        if register_entry.status in {
+            RegisterEntry.Status.DRAFT,
+            RegisterEntry.Status.CONFIRMED,
+            RegisterEntry.Status.LEGACY_IMPORTED,
+        }:
+            perform_transition(
+                register_entry,
+                'cancel',
+                actor=actor,
+                metadata={'source': 'baptism_synchronization'},
+            )
     RegistryAuditEvent.objects.create(
         parish=parish,
         actor=event.updated_by,
@@ -684,6 +732,8 @@ def relational_baptisms_as_legacy_dictionaries(parish: Parish) -> list[dict]:
                 if baptism_details.baptism_date
                 else event.event_date.isoformat() if event.event_date else ''
             ),
+            'baptismTime': event.event_time.strftime('%H:%M') if event.event_time else '',
+            'durationMinutes': event.duration_minutes,
             'childSex': baptism_details.child_sex,
             'baptismPlace': baptism_details.baptism_place,
             'identifierType': baptism_details.identifier_type or '',
@@ -705,6 +755,12 @@ def relational_baptisms_as_legacy_dictionaries(parish: Parish) -> list[dict]:
             'ministerRole': baptism_details.minister_role,
             'celebrant': event.minister_name,
             'registryNo': register_entry.entry_reference if register_entry else '',
+            '_templateValues': (
+                dict(register_entry.custom_values or {}) if register_entry else {}
+            ),
+            'templateVersionId': (
+                str(register_entry.template_version_id) if register_entry else ''
+            ),
             'confirmationDate': (
                 baptism_details.confirmation_date.isoformat()
                 if baptism_details.confirmation_date else ''

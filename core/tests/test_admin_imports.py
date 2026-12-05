@@ -1,5 +1,6 @@
 import json
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.apps import apps
 from django.conf import settings
@@ -14,12 +15,16 @@ from django.urls import reverse
 from tablib import Dataset
 from import_export.forms import SelectableFieldsExportForm
 
+from django_multitenant.admin_sites import control_plane_admin_site
+from django_multitenant.models import Domain, Tenant
 from core.admin_import_formats import (
     ConfigurableCSVFormat,
     configured_import_format,
     detect_import_file_type,
 )
 from core.admin_import_forms import validate_import_mapping
+from core.admin_filters import DateRangeFieldListFilter
+from core.models import WorkflowAuditEvent
 from core.admin_imports import (
     _IMPORT_CONTEXT,
     GenericModelImportExportAdminMixin,
@@ -28,7 +33,14 @@ from core.admin_imports import (
     resource_class_for_model,
 )
 from liturgija.models import LiturgicalCalendarEntry
-from ured.models import ParishCalendarEvent
+from isprave.models import RegistryAuditEvent
+from sakramenti.models import (
+    BaptismDetailsHistory,
+    FuneralDetailsHistory,
+    MarriageDetailsHistory,
+    SacramentalEvent,
+)
+from ured.models import ParishCalendarEvent, PublicSubmission
 from zupa_vjernici.models import EcclesiasticalJurisdiction, Person
 
 
@@ -151,6 +163,106 @@ class AdminImportExportRegistrationTests(SimpleTestCase):
         self.assertEqual(model_admin.list_per_page, 100)
         self.assertIn('delete_selected', model_admin.get_actions(request))
 
+    def test_generic_admin_uses_autocomplete_for_searchable_relations(self):
+        model_admin = admin.site._registry[SacramentalEvent]
+
+        self.assertIn('parish', model_admin.autocomplete_fields)
+        self.assertIn('minister', model_admin.autocomplete_fields)
+        self.assertIn('previous_event', model_admin.autocomplete_fields)
+
+    def test_date_range_filter_keeps_existing_admin_query_parameters(self):
+        template = get_template('admin/date_range_filter.html').template.source
+        self.assertIn('type="date"', template)
+        self.assertIn('spec.other_parameters', template)
+
+        history_admin = admin.site._registry[BaptismDetailsHistory]
+        self.assertIn(
+            ('created_at', DateRangeFieldListFilter),
+            history_admin.list_filter,
+        )
+        request = RequestFactory().get('/admin/', {
+            'created_at__date__gte': '2026-01-01',
+            'created_at__date__lte': '2026-01-31',
+            'change_type': 'created',
+        })
+        params = {key: request.GET.getlist(key) for key in request.GET}
+        date_filter = DateRangeFieldListFilter(
+            BaptismDetailsHistory._meta.get_field('created_at'),
+            request,
+            params,
+            BaptismDetailsHistory,
+            history_admin,
+            'created_at',
+        )
+        self.assertEqual(
+            date_filter.used_parameters,
+            {
+                'created_at__date__gte': ['2026-01-01'],
+                'created_at__date__lte': ['2026-01-31'],
+            },
+        )
+        self.assertEqual(
+            date_filter.other_parameters,
+            (('change_type', 'created'),),
+        )
+
+    def test_history_admin_is_view_and_export_only(self):
+        request = self._staff_request(
+            '/admin/sakramenti/baptismdetailshistory/'
+        )
+        history_models = (
+            WorkflowAuditEvent,
+            RegistryAuditEvent,
+            BaptismDetailsHistory,
+            MarriageDetailsHistory,
+            FuneralDetailsHistory,
+        )
+
+        for model in history_models:
+            with self.subTest(model=model._meta.label):
+                model_admin = admin.site._registry[model]
+                self.assertFalse(model_admin.has_add_permission(request))
+                self.assertFalse(model_admin.has_change_permission(request))
+                self.assertFalse(model_admin.has_delete_permission(request))
+                self.assertFalse(model_admin.has_import_permission(request))
+                self.assertTrue(model_admin.has_view_permission(request))
+                self.assertTrue(model_admin.has_export_permission(request))
+                self.assertEqual(
+                    set(model_admin.get_readonly_fields(request)),
+                    {field.name for field in model._meta.fields},
+                )
+                self.assertNotIn(
+                    'delete_selected',
+                    model_admin.get_actions(request),
+                )
+
+    def test_public_submission_admin_and_import_use_domain_command(self):
+        request = self._staff_request('/admin/ured/publicsubmission/add/')
+        submission = PublicSubmission()
+        model_admin = admin.site._registry[PublicSubmission]
+
+        with patch('ured.admin.save_public_submission') as admin_command:
+            model_admin.save_model(request, submission, form=None, change=False)
+        admin_command.assert_called_once_with(
+            submission,
+            actor=request.user,
+            source='django_admin',
+        )
+
+        resource = resource_class_for_model(PublicSubmission)(
+            command_actor=request.user,
+            command_source='admin_import',
+        )
+        with patch(
+            'ured.services.public_submission_commands.save_public_submission'
+        ) as import_command:
+            resource.do_instance_save(submission, is_create=True)
+        import_command.assert_called_once_with(
+            submission,
+            actor=request.user,
+            source='admin_import',
+        )
+
     def test_protected_reference_keeps_delete_action_disabled(self):
         model_admin = admin.site._registry[EcclesiasticalJurisdiction]
         request = self._staff_request(
@@ -228,9 +340,14 @@ class AdminImportExportRegistrationTests(SimpleTestCase):
             if model in EXCLUDED_CALENDAR_MODELS:
                 continue
             with self.subTest(model=model._meta.label):
-                self.assertIn(model, admin.site._registry)
+                admin_site = (
+                    control_plane_admin_site
+                    if model in {Tenant, Domain}
+                    else admin.site
+                )
+                self.assertIn(model, admin_site._registry)
                 self.assertIsInstance(
-                    admin.site._registry[model],
+                    admin_site._registry[model],
                     GenericModelImportExportAdminMixin,
                 )
 

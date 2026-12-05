@@ -20,6 +20,7 @@ from liturgija.services.liturgical_imports import (
 )
 from liturgija.tasks import delete_calendar_entries_task, import_calendar_package_task
 from core.admin_imports import enable_app_model_import_export
+from core.admin_filters import DateRangeFieldListFilter
 from pastoral.admin_mixins import (
     ParishTechnicalAdminMixin,
     ProtectedReferenceAdminMixin,
@@ -38,7 +39,7 @@ class LiturgicalTraditionAdmin(ProtectedReferenceAdminMixin, admin.ModelAdmin):
 @admin.register(BulletinIssue)
 class BulletinIssueAdmin(admin.ModelAdmin):
     list_display = ('title', 'week_start', 'week_end', 'status', 'updated_at')
-    list_filter = ('status',)
+    list_filter = ('status', ('week_start', DateRangeFieldListFilter))
     search_fields = ('title',)
     date_hierarchy = 'week_start'
     readonly_fields = ('id', 'created_at', 'updated_at')
@@ -65,7 +66,10 @@ class LiturgicalCalendarEntryAdmin(ParishTechnicalAdminMixin, admin.ModelAdmin):
         'date', 'name', 'liturgical_color', 'priority', 'is_primary', 'provider',
     )
     list_display_links = ('date', 'name')
-    list_filter = ('is_primary', 'liturgical_color', 'provider')
+    list_filter = (
+        'is_primary', 'liturgical_color', 'provider',
+        ('date', DateRangeFieldListFilter),
+    )
     search_fields = ('name', 'original_name')
     date_hierarchy = 'date'
     ordering = ('-date', '-priority', 'name')
@@ -116,7 +120,20 @@ class LiturgicalCalendarEntryAdmin(ParishTechnicalAdminMixin, admin.ModelAdmin):
                 schema_name=connection.schema_name,
             )
             if getattr(settings, 'CELERY_TASK_ALWAYS_EAGER', False):
-                payload = async_result.get()
+                try:
+                    payload = async_result.get()
+                except Exception:
+                    form.add_error(
+                        'year',
+                        'Uvoz nije uspio. Pogreška je zabilježena u '
+                        'tehničkoj administraciji.',
+                    )
+                    return self._import_form_response(
+                        request,
+                        form,
+                        title=title,
+                        help_text=help_text,
+                    )
                 if payload.get('ok'):
                     messages.success(
                         request,
@@ -222,11 +239,19 @@ class LiturgicalCalendarEntryAdmin(ParishTechnicalAdminMixin, admin.ModelAdmin):
                 schema_name=connection.schema_name,
             )
             if getattr(settings, 'CELERY_TASK_ALWAYS_EAGER', False):
-                payload = async_result.get()
-                messages.success(
-                    request,
-                    f'Obrisano {payload.get("deleted", 0)} zapisa.',
-                )
+                try:
+                    payload = async_result.get()
+                except Exception:
+                    messages.error(
+                        request,
+                        'Brisanje nije uspjelo. Pogreška je zabilježena u '
+                        'tehničkoj administraciji.',
+                    )
+                else:
+                    messages.success(
+                        request,
+                        f'Obrisano {payload.get("deleted", 0)} zapisa.',
+                    )
             else:
                 messages.info(
                     request,

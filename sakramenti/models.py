@@ -56,6 +56,8 @@ class SacramentalEvent(FCTA):
         'Vrsta sakramenta', max_length=24, choices=EventType.choices, db_index=True
     )
     event_date = models.DateField('Datum', null=True, blank=True, db_index=True)
+    event_time = models.TimeField('Vrijeme', null=True, blank=True)
+    duration_minutes = models.PositiveSmallIntegerField('Trajanje u minutama', default=60)
     place_name = models.CharField('Mjesto', max_length=200, blank=True)
     celebrating_parish = models.ForeignKey('pastoral.Parish', verbose_name='Župa slavlja', on_delete=models.PROTECT,
         null=True, blank=True, related_name='celebrated_sacramental_events',
@@ -90,6 +92,12 @@ class SacramentalEvent(FCTA):
         settings.AUTH_USER_MODEL, verbose_name='Ažurirao', on_delete=models.PROTECT,
         null=True, blank=True,         related_name='updated_sacramental_events',
     )
+    previous_event = models.ForeignKey(
+        'self', verbose_name='Ispravljeni prethodni zapis',
+        on_delete=models.PROTECT, null=True, blank=True,
+        related_name='correction_events',
+    )
+    correction_reason = models.TextField('Razlog ispravka', blank=True)
 
     class Meta:
         db_table = 'pastoral_sacramentalevent'
@@ -113,14 +121,32 @@ class SacramentalEvent(FCTA):
 
     def clean(self):
         super().clean()
+        validation_errors = {}
         if self.celebrating_parish_id and self.celebrating_parish_id != self.parish_id:
-            raise ValidationError({
-                'celebrating_parish': 'Župa slavlja mora biti jednaka župi zapisa.'
-            })
+            validation_errors['celebrating_parish'] = (
+                'Župa slavlja mora biti jednaka župi zapisa.'
+            )
+        if self.previous_event_id:
+            if self.previous_event_id == self.pk:
+                validation_errors['previous_event'] = (
+                    'Zapis ne može biti vlastiti prethodnik.'
+                )
+            elif self.previous_event.parish_id != self.parish_id:
+                validation_errors['previous_event'] = (
+                    'Prethodni zapis mora pripadati istoj župi.'
+                )
+            if not self.correction_reason.strip():
+                validation_errors['correction_reason'] = (
+                    'Razlog ispravka je obvezan.'
+                )
+        if validation_errors:
+            raise ValidationError(validation_errors)
         self._validate_locked_event_is_unchanged()
 
     @with_tenant_schema
     def _validate_locked_event_is_unchanged(self):
+        if getattr(self, '_workflow_transition_in_progress', False):
+            return
         if self.pk:
             previous_status = type(self).objects.filter(pk=self.pk).values_list(
                 'status', flat=True

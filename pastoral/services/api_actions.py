@@ -64,12 +64,14 @@ def dispatch_action(
                 action_payload,
                 parish_data_service,
                 action_handler,
+                actor=actor,
             )
     return _dispatch_action(
         action_name,
         action_payload,
         parish_data_service,
         action_handler,
+        actor=actor,
     )
 
 
@@ -79,6 +81,7 @@ def _dispatch_action(
     action_payload: dict,
     parish_data_service: ParishDataService,
     action_handler,
+    actor=None,
 ) -> dict:
 
     parish_data = parish_data_service.load()
@@ -88,9 +91,14 @@ def _dispatch_action(
             parish_data,
             action_payload or {},
             parish_settings,
+            actor=actor,
         )
     else:
-        action_result = action_handler(parish_data, action_payload or {})
+        action_result = action_handler(
+            parish_data,
+            action_payload or {},
+            actor=actor,
+        )
 
     if action_name in READ_ONLY_ACTION_NAMES:
         return action_result if isinstance(action_result, dict) else {'ok': True}

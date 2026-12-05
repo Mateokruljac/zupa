@@ -5,7 +5,9 @@ from datetime import date
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
 
+from core.workflows import perform_transition
 from pastoral.models import Parish
 from isprave.models import (
     RegisterBook,
@@ -60,7 +62,9 @@ def _template_version_for_registry_type(
         template=register_template,
         version_number=1,
         defaults={
-            'status': RegisterTemplateVersion.Status.DRAFT,
+            'status': RegisterTemplateVersion.Status.PUBLISHED,
+            'effective_from': timezone.localdate(),
+            'published_at': timezone.now(),
             'field_schema': [],
             'validation_schema': {'official_form_approved': False},
             'terminology': {},
@@ -74,7 +78,7 @@ def _template_version_for_registry_type(
 def relational_register_books_as_dictionaries(parish: Parish) -> list[dict]:
     register_books = RegisterBook.objects.filter(parish=parish).exclude(
         status=RegisterBook.Status.ARCHIVED
-    ).prefetch_related('years')
+    ).select_related('template_version').prefetch_related('years')
     return [
         {
             'id': register_book.public_identifier,
@@ -86,6 +90,14 @@ def relational_register_books_as_dictionaries(parish: Parish) -> list[dict]:
             'custodian': register_book.custodian,
             'status': register_book.operational_status,
             'notes': register_book.notes,
+            'templateVersionId': (
+                str(register_book.template_version_id)
+                if register_book.template_version_id else ''
+            ),
+            'templateVersionNumber': (
+                register_book.template_version.version_number
+                if register_book.template_version_id else None
+            ),
             'years': [
                 register_book_year.year
                 for register_book_year in register_book.years.all()
@@ -97,7 +109,11 @@ def relational_register_books_as_dictionaries(parish: Parish) -> list[dict]:
 
 @transaction.atomic
 @with_tenant_schema
-def reconcile_register_books(parish: Parish, register_book_records: list[dict]) -> None:
+def reconcile_register_books(
+    parish: Parish,
+    register_book_records: list[dict],
+    actor=None,
+) -> None:
     retained_register_book_ids = []
     seen_identifiers = set()
     for register_book_record in register_book_records:
@@ -142,7 +158,6 @@ def reconcile_register_books(parish: Parish, register_book_records: list[dict]) 
         register_book.custodian = str(
             register_book_record.get('custodian') or ''
         ).strip()
-        register_book.status = RegisterBook.Status.ACTIVE
         register_book.operational_status = str(
             register_book_record.get('status') or ''
         ).strip()
@@ -154,6 +169,20 @@ def reconcile_register_books(parish: Parish, register_book_records: list[dict]) 
         ).strip()
         register_book.notes = str(register_book_record.get('notes') or '').strip()
         register_book.save()
+        if register_book.status == RegisterBook.Status.DRAFT:
+            register_book = perform_transition(
+                register_book,
+                'activate',
+                actor=actor,
+                metadata={'source': 'register_book_reconciliation'},
+            )
+        elif register_book.status == RegisterBook.Status.ARCHIVED:
+            register_book = perform_transition(
+                register_book,
+                'restore',
+                actor=actor,
+                metadata={'source': 'register_book_reconciliation'},
+            )
         retained_register_book_ids.append(register_book.id)
 
         configured_years = {
@@ -175,6 +204,12 @@ def reconcile_register_books(parish: Parish, register_book_records: list[dict]) 
         register_book.year_until = max(all_years) if all_years else None
         register_book.save(update_fields=('year_from', 'year_until', 'updated_at'))
 
-    RegisterBook.objects.filter(parish=parish).exclude(
+    for removed_book in RegisterBook.objects.filter(parish=parish).exclude(
         id__in=retained_register_book_ids
-    ).update(status=RegisterBook.Status.ARCHIVED)
+    ).exclude(status=RegisterBook.Status.ARCHIVED):
+        perform_transition(
+            removed_book,
+            'archive',
+            actor=actor,
+            metadata={'source': 'register_book_reconciliation'},
+        )

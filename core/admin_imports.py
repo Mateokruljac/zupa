@@ -35,6 +35,10 @@ from core.admin_import_forms import (
     ModelMappingImportForm,
     validate_import_mapping,
 )
+from core.workflow_admin import WorkflowAdminMixin
+from core.scheduling_admin import SchedulingAdminMixin
+from core.admin_filters import DateRangeFieldListFilter
+from core.admin_readonly import ReadOnlyHistoryAdminMixin
 from pastoral.admin_mixins import ParishTechnicalAdminMixin
 
 
@@ -159,7 +163,16 @@ def _mapped_value(expression, row, row_number, *, preserve_value=False):
 class MappedModelResource(resources.ModelResource):
     """ModelResource koji prije validacije preimenuje mapirane izvorne stupce."""
 
-    def __init__(self, *args, mapping=None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        mapping=None,
+        command_actor=None,
+        command_source='admin_import',
+        **kwargs,
+    ):
+        self.command_actor = command_actor
+        self.command_source = command_source
         allowed_fields = {field.name for field in importable_model_fields(self._meta.model)}
         self.import_mapping = (
             validate_import_mapping(mapping, allowed_fields) if mapping is not None else None
@@ -173,6 +186,21 @@ class MappedModelResource(resources.ModelResource):
                 # export ili import koji ID koristi za ažuriranje.
                 self._meta = copy.copy(self._meta)
                 self._meta.import_id_fields = ()
+
+    def do_instance_save(self, instance, is_create):
+        """Konkretni višekanalni tokovi koriste istu domensku naredbu i u importu."""
+        if instance._meta.label_lower == 'ured.publicsubmission':
+            from ured.services.public_submission_commands import (
+                save_public_submission,
+            )
+
+            save_public_submission(
+                instance,
+                actor=self.command_actor,
+                source=self.command_source,
+            )
+            return
+        super().do_instance_save(instance, is_create)
 
     def before_import(self, dataset, **kwargs):
         if self.import_mapping is None:
@@ -334,6 +362,10 @@ class GenericModelImportExportAdminMixin(ImportExportMixin):
 
     def get_import_resource_kwargs(self, request, **kwargs):
         resource_kwargs = super().get_import_resource_kwargs(request, **kwargs)
+        resource_kwargs.update({
+            'command_actor': getattr(request, 'user', None),
+            'command_source': 'admin_import',
+        })
         form = kwargs.get('form')
         mapping = None
         if form is not None and getattr(form, 'is_bound', False):
@@ -591,12 +623,38 @@ def default_admin_list_filter(model):
             or getattr(field, 'primary_key', False)
         ):
             continue
-        if (
-            getattr(field, 'choices', None)
-            or isinstance(field, (models.BooleanField, models.DateField, models.DateTimeField))
-        ):
+        if isinstance(field, (models.DateField, models.DateTimeField)):
+            filters.append((field.name, DateRangeFieldListFilter))
+        elif getattr(field, 'choices', None) or isinstance(field, models.BooleanField):
             filters.append(field.name)
     return tuple(filters[:6])
+
+
+def default_admin_autocomplete_fields(model, *, admin_site=admin.site):
+    """Relacije generičkog admina prebaci na autocomplete kad je cilj pretraživ."""
+    fields = []
+    supported_relations = (models.ForeignKey, models.OneToOneField, models.ManyToManyField)
+    for field in model._meta.get_fields():
+        if (
+            not isinstance(field, supported_relations)
+            or getattr(field, 'auto_created', False)
+            or not getattr(field, 'editable', True)
+        ):
+            continue
+        related_admin = admin_site._registry.get(field.remote_field.model)
+        if related_admin is not None and related_admin.search_fields:
+            fields.append(field.name)
+    return tuple(fields)
+
+
+def _refresh_default_admin_autocomplete_fields(admin_site):
+    """Osvježi generičke admine nakon registracije novih povezanih modela."""
+    for model, model_admin in admin_site._registry.items():
+        if getattr(model_admin, '_uses_default_autocomplete_fields', False):
+            model_admin.autocomplete_fields = default_admin_autocomplete_fields(
+                model,
+                admin_site=admin_site,
+            )
 
 
 def enable_model_import_export(model, *, admin_site=admin.site):
@@ -609,6 +667,11 @@ def enable_model_import_export(model, *, admin_site=admin.site):
         admin_site.unregister(model)
         attributes = {
             '__module__': current_class.__module__,
+            'read_only_history': getattr(
+                current_class,
+                'read_only_history',
+                False,
+            ),
             '_preserve_delete_permission': (
                 current_class.has_delete_permission
                 is not admin.ModelAdmin.has_delete_permission
@@ -620,13 +683,22 @@ def enable_model_import_export(model, *, admin_site=admin.site):
             attributes['list_filter'] = default_admin_list_filter(model)
         import_admin_class = type(
             f'ImportExport{current_class.__name__}',
-            (GenericModelImportExportAdminMixin, current_class),
+            (
+                ReadOnlyHistoryAdminMixin,
+                SchedulingAdminMixin,
+                WorkflowAdminMixin,
+                GenericModelImportExportAdminMixin,
+                current_class,
+            ),
             attributes,
         )
     else:
         import_admin_class = type(
             f'{model.__name__}TechnicalAdmin',
             (
+                ReadOnlyHistoryAdminMixin,
+                SchedulingAdminMixin,
+                WorkflowAdminMixin,
                 GenericModelImportExportAdminMixin,
                 ParishTechnicalAdminMixin,
                 admin.ModelAdmin,
@@ -635,9 +707,11 @@ def enable_model_import_export(model, *, admin_site=admin.site):
                 '__module__': model.__module__,
                 'search_fields': default_admin_search_fields(model),
                 'list_filter': default_admin_list_filter(model),
+                '_uses_default_autocomplete_fields': True,
             },
         )
     admin_site.register(model, import_admin_class)
+    _refresh_default_admin_autocomplete_fields(admin_site)
 
 
 def enable_app_model_import_export(

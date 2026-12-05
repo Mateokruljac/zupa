@@ -23,3 +23,190 @@ Obitelji — merge (tehnička administracija):
 spajanje dvostrukih kartona (članovi, lukno, posjeti → odredište;
 izvor zatvoriti / označiti spojenim, ne hard-delete);
 ne stavljati u dnevni pastoralni UI.
+
+
+Sustav obavijesti i automatiziranih podsjetnika (za kasnije):
+- nadograditi postojeći ured/services/reminders.py tako da podsjetnici ne ovise
+  samo o otvaranju portala;
+- dodati tenant postavke za uključivanje i isključivanje poznatih vrsta
+  obavijesti;
+- definirati tipizirana pravila za rokove, prioritete i primatelje, bez općeg
+  jezika dinamičkih izraza u prvoj verziji;
+- periodički izračunavati i slati podsjetnike kroz Celery Beat;
+- prvo podržati e-mail, uz mogućnost kasnijeg dodavanja drugih kanala;
+- evidentirati pokušaje, uspjehe i pogreške slanja te prikazati operativni
+  status i razlog aktiviranja pravila;
+- uvesti idempotency/deduplication zaštitu od dvostrukog slanja i kontroliranu
+  retry politiku.
+
+
+Cjelovit sustav generiranja i spremanja dokumenata (nakon pilota):
+- prije razvoja odlučiti koji je autoritativni format, što se mora trajno
+  čuvati, tko smije pristupiti dokumentima te retention i backup politiku;
+- povezati izdavanje s točno određenom objavljenom verzijom predloška;
+- validirati i trajno spremiti snapshot podataka korištenih pri izdavanju;
+- generirati i čuvati nepromjenjivu izdanu PDF kopiju s checksumom;
+- auditirati izdavanje, ponovni ispis i poništavanje dokumenta;
+- odvojiti generiranje dokumenta od storage adaptera;
+- prvo podržati lokalni ili objektni storage, a SharePoint i Google Drive
+  razmotriti tek nakon stabilizacije pilot verzije.
+
+
+Katalog pozadinskih poslova i evidencija izvršenja (nakon postavljanja Celeryja):
+- pilot sada trajno bilježi samo konačne neuspjehe odabranih važnih taskova u
+  `BackgroundTaskFailure`; niže navedeni puni katalog statusa ostaje odgođen dok
+  stvarna operativna potreba ne opravda dodatnu složenost;
+- ne uvoditi generički orkestrator, nego mali tenant-aware katalog važnih
+  Celery poslova i njihovih izvršenja;
+- evidentirati stabilni kod posla, Celery task ID, tenant shemu i po potrebi
+  povezanu župu;
+- evidentirati izvor okidanja: raspored, korisnik, admin akcija ili drugi posao;
+- dodati correlation/idempotency ključ i zaštitu od dvostrukog pokretanja;
+- pratiti statuse queued, running, succeeded, failed, retrying i cancelled;
+- pratiti broj pokušaja te vrijeme čekanja, početka i završetka;
+- spremati samo siguran sažetak parametara, rezultata i redigirane pogreške;
+- omogućiti poveznicu na poslovni objekt ili import/export batch;
+- u task slati identifikator poslovnog zapisa i podatke učitati unutar ispravne
+  tenant sheme;
+- nikada ne spremati cijeli payload javne prijave, sadržaj dokumenta, osobne
+  podatke ili vjerodajnice u Celery rezultat ili zapis izvršenja.
+
+Ovisnosti, idempotency i ponovljiva izvršenja (uz katalog Celery poslova):
+- koristiti Celery chain, group ili eksplicitno pokretanje sljedećeg taska samo
+  kada postoji stvarna poslovna ovisnost;
+- prvi kandidat je tok: uvoz liturgijskog kalendara -> osvježavanje primary
+  oznaka -> dohvat HILP čitanja -> kontrola potpunosti godine;
+- svaki važniji task mora imati stabilan idempotency ključ i biti siguran za
+  ponovno pokretanje;
+- koristiti get_or_create, upsert ili provjeru već obrađenog stanja umjesto
+  slijepog stvaranja novih zapisa;
+- lokalnu promjenu izvršavati u transakciji, a sljedeći task pokretati tek nakon
+  uspješnog commita;
+- retry mora nastaviti od provjerenog stanja i ne smije pretvoriti djelomičan
+  uspjeh u duplikat;
+- obavijesti moraju imati deduplication zaštitu kako ponavljanje taska ne bi
+  poslalo istu poruku dvaput.
+
+
+Produkcijske stranice infrastrukturnih pogrešaka:
+- zajednički Django template već pokriva 502, 503 i 504 kada odgovor vraća sama
+  aplikacija;
+- prije produkcije isti izgled povezati s error-page konfiguracijom reverse
+  proxyja, load balancera ili hosting platforme, jer kod pada ili timeouta
+  aplikacije zahtjev često uopće ne dođe do Djanga;
+- po potrebi naknadno dodati posebne prikaze za rjeđe statuse 410, 413, 415 i
+  422, ako ih budu koristili uploadi, API ili poslovni tokovi.
+
+## Celery poslovi odgođeni nakon pilota
+
+Za pilot se ne uvode dodatni periodični poslovi samo radi buduće mogućnosti.
+Postojeći poslovni taskovi ostaju ograničeni na konkretne tokove koji ih već
+trebaju.
+
+- `deliver_pending_notifications` i `retry_failed_deliveries` razmotriti tek
+  nakon uvođenja trajnog notification/outbox modela. Postojeće slanje javnih
+  prijava već ima ograničene retry pokušaje i zaštitu od dvostrukog slanja.
+- `cleanup_expired_otp_challenges` uvesti samo ako se trajni OTP zapisi stvarno
+  nakupljaju. Do tada je dovoljan cleanup pri stvaranju novog izazova ili ručna
+  management komanda.
+- `scan_due_reminders` odgoditi do odluke o trajnim obavijestima, primateljima,
+  kanalima i deduplikaciji.
+- `run_tenant_integrity_checks` za početak pokretati ručno. Noćni raspored
+  uvesti tek kada provjere kvalitete postanu operativna obveza.
+- `cleanup_job_execution_history` uvesti tek nakon definiranja retention
+  politike i tek ako količina zapisa konačnih pogrešaka opravda automatsko
+  čišćenje. Poslovni audit se tim čišćenjem ne smije brisati.
+
+Očekivano ponašanje budućih implementacija: tenant-aware izvršavanje,
+idempotentnost, ograničeni retry pokušaji, redakcija osobnih podataka i jasna
+razlika između prolazne pogreške i trajno nevaljanih podataka.
+
+## Potencijalni poslovi druge faze
+
+U drugoj fazi ponovno procijeniti samo sljedeće poslove:
+
+- Godišnja priprema sljedeće liturgijske godine treba koristiti postojeći tok
+  uvoza kalendara. Prvo se pokreće ručno; raspored se uvodi tek nakon dogovora o
+  provideru, datumu pokretanja i provjeri potpunosti uvezene godine.
+- Dopunjavanje nedostajućih liturgijskih čitanja treba proširiti postojeći
+  `fill_calendar_readings_task` tako da obrađuje samo praznine. Ne uvoditi drugi
+  paralelni task za istu poslovnu radnju.
+- Retention javnih prijava smije se implementirati tek nakon potvrđenih rokova
+  čuvanja i pravne/privacy odluke. Brisanje ili anonimizacija moraju biti
+  tenant-aware, auditirani i sigurni za ponavljanje.
+- Skeniranje privitaka postaje obvezna sigurnosna granica kada projekt uvede
+  upload datoteka. Prije dostupnosti privitka treba provjeriti dopuštenu vrstu,
+  veličinu i, prema odabranom scanneru, zlonamjeran sadržaj.
+
+Za pilot se ne planiraju dnevni digest, automatske najave događaja, financijske
+obavijesti, automatska promjena članstava, pozadinsko generiranje dokumenata,
+trajni import batch ni veliki asinkroni export. Svaki od tih poslova ponovno se
+razmatra tek nakon konkretne poslovne potrebe, dogovorenih pravila ili izmjerenog
+problema s trajanjem HTTP zahtjeva.
+
+## Trajne granice za Celery
+
+Kroz Celery se ne smiju izvršavati:
+
+- primarne provjere ovlasti i validacije čiji rezultat određuje HTTP odgovor;
+- kratke transakcijske promjene za koje korisnik mora odmah dobiti konačan
+  ishod;
+- backup baze podataka ili storagea, jer mora raditi neovisno o Django i Celery
+  procesima;
+- migracije baze i tenant shema izvan kontroliranog deployment procesa;
+- beskonačne ili nekontrolirane sinkronizacije vanjskih sustava;
+- poslovi koji kroz Redis broker prenose cijele osjetljive prijave, dokumente,
+  vjerodajnice ili druge osobne podatke — task treba primiti tenant shemu i ID
+  zapisa te podatke učitati unutar odgovarajućeg tenant konteksta;
+- tihe automatske korekcije matičnih, financijskih ili kanonskih podataka.
+
+Celery smije odraditi naknadnu obradu tek nakon što su ovlasti, osnovna
+validacija i autoritativna lokalna promjena sigurno završene. Osjetljivi popravci
+moraju ostati zasebne, eksplicitno odobrene i auditirane poslovne naredbe.
+
+## Asinkroni veliki importi i izvozi
+
+Za pilot se zadržava postojeći sinkroni tok: upload, mapiranje, dry-run, prikaz
+grešaka, eksplicitna potvrda i transakcijsko spremanje. Ne uvode se opći
+`ImportBatch`, `ExportArtifact`, novi storage ni dodatni Celery taskovi. Velike
+liturgijske operacije nastavljaju koristiti postojeći prijelaz na Celery prema
+pragu.
+
+Asinkroni import ili export ponovno se razmatra tek kada mjerenje ili stvarna
+uporaba pokažu najmanje jedan od sljedećih problema:
+
+- redovito trajanje zahtjeva dulje od približno 10–20 sekundi;
+- datoteke s desecima tisuća redaka;
+- HTTP timeout ili neprihvatljiva potrošnja memorije;
+- potreba za nastavkom nakon prekida ili zatvaranja stranice;
+- potreba za trajnim napretkom i pogreškama po redovima;
+- export koji se ne može pouzdano pripremiti u jednom HTTP zahtjevu;
+- osjetljivi masovni matični ili financijski import koji zahtijeva odobrenje
+  druge osobe.
+
+Do tada import mora imati razumno ograničenje veličine datoteke i broja redaka,
+poslužiteljsku validaciju, dry-run, razumljive pogreške i kratku transakciju samo
+oko konačnog spremanja. Osjetljive datoteke i njihov sadržaj ne smiju se
+spremati u session, Celery rezultat ili audit zapis.
+
+## Vremenske zone i rasporedi po tenantu
+
+Za pilot se zadržava zajednička aplikacijska vremenska zona `Europe/Zagreb`.
+Ne uvode se tenant postavke za radne ili neradne dane, tihe sate, vrijeme dnevnog
+sažetka ni catch-up politiku jer trenutačno ne postoje periodične korisničke
+obavijesti koje ih trebaju.
+
+Crkveni i pastoralni rad ne modelira se kroz radne i neradne dane. Dan bez mise,
+misne nakane ili dostupnog termina određuje se iz poslovnih podataka rasporeda,
+a ne iz Celery kalendara.
+
+Ako se kasnije uvedu periodične obavijesti, konfiguriraju se samo parametri
+potrebni za konkretnu vrstu obavijesti:
+
+- je li obavijest uključena;
+- lokalno vrijeme slanja;
+- treba li propušteno izvršenje preskočiti ili jednom nadoknaditi;
+- idempotency ključ oblika tenant, vrsta obavijesti i poslovni datum.
+
+Vremensku zonu po tenantu uvoditi tek ako aplikaciju počnu koristiti župe iz
+različitih vremenskih zona. Ne graditi opći jezik rasporeda.

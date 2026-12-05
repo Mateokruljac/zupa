@@ -37,6 +37,30 @@ Celery zadaci i management naredbe. Zadatak u drugoj schemi:
 `python manage.py tenant_command seed_pastoral --schema=bdm-slavonski-brod`
 
 `manage.py`, WSGI i ASGI u razvoju zadano koriste `zupa.settings.local`.
+
+### Public control-plane
+
+Host koji nije vezan uz tenant otvara odvojeni `/admin/` za vlasnika platforme.
+Panel prikazuje samo tenante, njihove domene i stanje pretplate. Tenant staff
+korisnici nemaju pristup tom panelu.
+
+Prvi vlasnik platforme kreira se standardnom interaktivnom naredbom:
+
+```shell
+python manage.py createsuperuser --email vlasnik@example.com
+```
+
+Ako korisnički račun već postoji, vlasništvo se prenosi naredbom:
+
+```shell
+python manage.py set_platform_owner vlasnik@example.com
+```
+
+Nakon primjene migracije `0004` potrebno je jednom pokrenuti jednu od navedenih
+naredbi. Migracija uklanja povijesni globalni superuser status tenant
+korisnicima, a prijenos vlasništva uklanja ga svim drugim računima.
+Tenant župnici i upravitelji mogu biti `is_staff` u svojoj tehničkoj
+administraciji, ali nisu globalni superuseri niti vlasnici platforme.
 Izvan Dockera Django spaja se na `127.0.0.1:5432`.
 
 | Što | URL |

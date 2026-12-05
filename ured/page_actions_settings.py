@@ -6,10 +6,6 @@ from typing import TYPE_CHECKING
 from django.contrib import messages
 
 from ured.forms import ParishSettingsForm
-from pastoral.services.admin_interface_theme import (
-    synchronize_admin_interface_theme,
-)
-
 if TYPE_CHECKING:
     from pastoral.services.data import ParishDataService
 
@@ -68,9 +64,5 @@ def handle_settings_action(
         settings_form.cleaned_data,
     )
     parish_data_service.save_settings(parish_settings)
-    synchronize_admin_interface_theme(
-        parish_settings.get('primaryColor'),
-        parish_settings.get('accentColor'),
-    )
     messages.success(request, 'Podaci o župi su spremljeni.')
     return True

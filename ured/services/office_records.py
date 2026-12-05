@@ -6,6 +6,7 @@ import copy
 from core.utils import (
     _iso_or_empty as iso_or_empty,
     _parse_iso_date as parse_iso_date,
+    _parse_iso_time as _parse_time,
 )
 from ured.models import (
     Announcement,
@@ -42,8 +43,12 @@ def calendar_event_as_legacy_record(event: ParishCalendarEvent) -> dict:
         'id': event.public_identifier,
         'title': event.title or '',
         'date': iso_or_empty(event.event_date),
+        'time': event.event_time.strftime('%H:%M') if event.event_time else '',
+        'endTime': event.end_time.strftime('%H:%M') if event.end_time else '',
         'place': event.place or '',
         'type': event.event_type or '',
+        'owner': event.owner or '',
+        'notes': event.notes or '',
     }
 
 
@@ -51,8 +56,12 @@ def calendar_event_field_defaults_from_legacy(record: dict) -> dict:
     return {
         'title': str(record.get('title') or ''),
         'event_date': parse_iso_date(record.get('date')),
+        'event_time': _parse_time(record.get('time')),
+        'end_time': _parse_time(record.get('endTime')),
         'place': str(record.get('place') or ''),
         'event_type': str(record.get('type') or ''),
+        'owner': str(record.get('owner') or ''),
+        'notes': str(record.get('notes') or ''),
         'payload': {},
     }
 
@@ -98,7 +107,7 @@ def public_submission_field_defaults_from_legacy(record: dict) -> dict:
     )
     known_keys = {
         'id', 'type', 'formType', 'status', 'name', 'phone', 'email',
-        'address', 'at', 'data',
+        'address', 'at', 'data', 'allowedActions',
     }
     extra = {
         key: copy.deepcopy(value)

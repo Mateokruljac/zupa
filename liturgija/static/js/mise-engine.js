@@ -209,6 +209,7 @@
       weekdays,
       day: entry.day || dayLabelFromWeekdays(weekdays),
       location: entry.location || "",
+      durationMinutes: Number(entry.durationMinutes || 60),
       notes: entry.notes || "",
       validFrom: entry.validFrom || "",
       validUntil: entry.validUntil || "",
@@ -330,6 +331,10 @@
         <label for="mise-schedule-time">Sat *</label>
         <input id="mise-schedule-time" name="time" type="time" value="${entry?.time || "09:00"}" ${noMass ? "" : "required"} />
       </div>
+      <div class="form-group" data-schedule-time>
+        <label for="mise-schedule-duration">Trajanje (min)</label>
+        <input id="mise-schedule-duration" name="durationMinutes" type="number" min="1" max="360" value="${entry?.durationMinutes || 60}" />
+      </div>
       <div class="form-group form-wide">
         <label>Dani *</label>
         <div class="mise-weekday-checks">${uniqueChecks
@@ -386,6 +391,7 @@
     }
     return {
       time: noMass ? "" : String(time).slice(0, 5),
+      durationMinutes: noMass ? 60 : Math.max(1, Number(fd.get("durationMinutes") || 60)),
       weekdays,
       day: dayLabelFromWeekdays(weekdays),
       location: noMass ? "" : fd.get("location")?.trim() || "",
@@ -438,12 +444,21 @@
         (async () => {
           try {
             const payload = entry ? { id: entry.id, fields } : { fields };
-            await runAction("upsert_mass_schedule", payload);
+            const result = await runAction("upsert_mass_schedule", payload);
             M.close();
-            showToast("Raspored spremljen");
+            showToast(
+              result?.conflicts?.length
+                ? "Raspored spremljen uz informativni preklop"
+                : "Raspored spremljen",
+            );
             onDone?.();
-          } catch {
-            showToast("Greška pri spremanju");
+          } catch (error) {
+            const code = error?.details?.error || error?.message;
+            showToast(
+              code === "resource_unavailable"
+                ? "Lokacija je zauzeta u odabranom vremenu"
+                : "Greška pri spremanju",
+            );
           }
         })();
         return false;

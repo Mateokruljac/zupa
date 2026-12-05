@@ -9,30 +9,24 @@ from __future__ import annotations
 import logging
 
 from celery import shared_task
-from django.core.exceptions import ValidationError
 
+from core.celery_tasks import TenantFailureLoggingTask
 from django_multitenant.schema import run_in_tenant_schema
 from liturgija.models import LiturgicalCalendarEntry
 
 logger = logging.getLogger(__name__)
 
 
-@shared_task
+@shared_task(
+    base=TenantFailureLoggingTask,
+    failure_context_keys=('provider', 'year'),
+)
 def import_calendar_package_task(provider: str, year: int, schema_name: str | None = None) -> dict:
     """Uvezi Romcal paket za godinu, pa u pozadini pokreni HILP čitanja."""
     from liturgija.services.liturgical_imports import import_romcal_package_year
 
     with run_in_tenant_schema(schema_name):
-        try:
-            created_count, skipped_count = import_romcal_package_year(year)
-        except ValidationError as validation_error:
-            logger.warning('Uvoz kalendara %s %s: %s', provider, year, validation_error)
-            return {
-                'ok': False,
-                'provider': provider,
-                'year': year,
-                'error': str(validation_error),
-            }
+        created_count, skipped_count = import_romcal_package_year(year)
 
     fill_calendar_readings_task.delay(year, schema_name=schema_name)
     return {
@@ -45,7 +39,12 @@ def import_calendar_package_task(provider: str, year: int, schema_name: str | No
     }
 
 
-@shared_task(soft_time_limit=60 * 60, time_limit=60 * 60 + 120)
+@shared_task(
+    base=TenantFailureLoggingTask,
+    failure_context_keys=('year',),
+    soft_time_limit=60 * 60,
+    time_limit=60 * 60 + 120,
+)
 def fill_calendar_readings_task(year: int, schema_name: str | None = None) -> dict:
     """U pozadini upiši HILP kratice čitanja za primary zapise godine."""
     from liturgija.services.liturgical_imports import fill_year_primary_readings_from_hilp
@@ -61,7 +60,10 @@ def fill_calendar_readings_task(year: int, schema_name: str | None = None) -> di
         return {'ok': True, 'year': year, 'updated': updated}
 
 
-@shared_task
+@shared_task(
+    base=TenantFailureLoggingTask,
+    failure_context_count_keys={'entry_ids': 'entry_count'},
+)
 def delete_calendar_entries_task(entry_ids: list[int], schema_name: str | None = None) -> dict:
     """Masovno brisanje kalendara (chunk 500) pa osvježi ``is_primary``."""
     from liturgija.services.liturgical_imports import refresh_primary_flags

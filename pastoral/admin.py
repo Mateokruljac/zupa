@@ -3,6 +3,8 @@ import json
 from django import forms
 from django.apps import apps
 from django.contrib import admin
+
+from core.business_audit import record_business_event
 from django.contrib.auth.forms import ReadOnlyPasswordHashField
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
@@ -10,10 +12,17 @@ from django.utils.html import format_html
 
 from admin_interface.models import Theme
 from core.admin_imports import enable_app_model_import_export
+from core.admin_filters import DateRangeFieldListFilter
 
 from pastoral.admin_mixins import ParishTechnicalAdminMixin
 from django_multitenant.schema import with_tenant_schema
 from pastoral.models import Parish, User
+from pastoral.services.permissions import (
+    NAV_PAGES,
+    settings_with_sidebar_visibility,
+    sidebar_item_choices,
+    sidebar_visibility_from_settings,
+)
 
 try:
     admin.site.unregister(Theme)
@@ -21,10 +30,51 @@ except admin.sites.NotRegistered:
     pass
 
 
+class ParishAdminForm(forms.ModelForm):
+    sidebar_items = forms.MultipleChoiceField(
+        label='Stavke prikazane u sidebaru',
+        required=False,
+        choices=sidebar_item_choices(),
+        widget=forms.CheckboxSelectMultiple,
+        help_text=(
+            'Označite pojedine stavke koje ova župa želi vidjeti. '
+            'Skrivanje ne briše podatke i ne mijenja korisničke ovlasti.'
+        ),
+    )
+
+    class Meta:
+        model = Parish
+        fields = '__all__'
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not self.is_bound:
+            visibility = sidebar_visibility_from_settings(
+                getattr(self.instance, 'settings', None),
+            )
+            self.initial['sidebar_items'] = [
+                page
+                for page in NAV_PAGES
+                if visibility.get(page, True)
+            ]
+
+    def save(self, commit=True):
+        parish = super().save(commit=False)
+        parish.settings = settings_with_sidebar_visibility(
+            parish.settings,
+            self.cleaned_data.get('sidebar_items', ()),
+        )
+        if commit:
+            parish.save()
+            self.save_m2m()
+        return parish
+
+
 @admin.register(Parish)
 class ParishAdmin(ParishTechnicalAdminMixin, admin.ModelAdmin):
     """Postavke župe — ne dnevni pastoralni unos."""
 
+    form = ParishAdminForm
     list_display = (
         'display_name', 'slug', 'tenant_id', 'lifecycle_status',
         'canonical_tradition', 'ecclesiastical_jurisdiction',
@@ -46,7 +96,7 @@ class ParishAdmin(ParishTechnicalAdminMixin, admin.ModelAdmin):
         'tenant_id', 'slug', 'canonical_tradition',
         'ecclesiastical_jurisdiction', 'default_liturgical_tradition',
         'lifecycle_status',
-        'updated_at', 'settings_preview',
+        'sidebar_items', 'updated_at', 'settings_preview',
     )
     actions = None
 
@@ -115,23 +165,47 @@ class AdminUserChangeForm(forms.ModelForm):
 
 @admin.register(User)
 class UserAdmin(admin.ModelAdmin):
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        record_business_event(
+            instance=obj,
+            event_type='user.update' if change else 'user.create',
+            actor=request.user,
+            channel='admin',
+            changed_fields=[
+                'credentials' if field == 'password' else field
+                for field in form.changed_data
+            ],
+            metadata={'command': 'django_admin.user.save'},
+        )
+
     add_form = AdminUserCreationForm
     form = AdminUserChangeForm
     model = User
     ordering = ('email',)
     search_fields = ('email', 'name', 'phone_number')
-    list_filter = ('role', 'is_active', 'is_staff', 'is_superuser', 'last_login')
-    list_display = ('email', 'name', 'role', 'is_active', 'is_staff', 'last_login')
+    list_filter = (
+        'role', 'is_active', 'is_staff', 'is_superuser', 'is_platform_owner',
+        ('last_login', DateRangeFieldListFilter),
+    )
+    list_display = (
+        'email', 'name', 'role', 'is_active', 'is_staff',
+        'is_platform_owner', 'last_login',
+    )
     list_per_page = 20
-    readonly_fields = ('id', 'last_login')
+    readonly_fields = ('id', 'last_login', 'is_superuser', 'is_platform_owner')
     fieldsets = (
         ('Identitet', {'fields': ('id', 'email', 'password', 'name', 'role')}),
         ('Kontakt', {'fields': ('address', 'phone_number', 'date_of_birth')}),
         ('Pristup Django administraciji', {
-            'fields': ('is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions'),
+            'fields': (
+                'is_active', 'is_staff', 'is_superuser', 'is_platform_owner',
+                'groups', 'user_permissions',
+            ),
             'description': (
                 'Staff status otvara tehničku administraciju župe '
-                '(periodična konfiguracija). Poslovna uloga određuje pristup Pastoralu.'
+                '(periodična konfiguracija). Platform owner postavlja se samo '
+                'iz public control-plane procesa.'
             ),
         }),
         ('Aktivnost', {'fields': ('last_login',)}),
@@ -141,7 +215,7 @@ class UserAdmin(admin.ModelAdmin):
             'classes': ('wide',),
             'fields': (
                 'email', 'name', 'role', 'password1', 'password2',
-                'is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions',
+                'is_active', 'is_staff', 'groups', 'user_permissions',
             ),
         }),
     )
@@ -159,7 +233,10 @@ class UserAdmin(admin.ModelAdmin):
         return bool(request.user.is_active and request.user.is_staff)
 
     def has_delete_permission(self, request, obj=None):
-        return bool(request.user.is_active and request.user.is_superuser)
+        return bool(
+            request.user.is_active
+            and getattr(request.user, 'is_platform_owner', False)
+        )
 
 
 enable_app_model_import_export(

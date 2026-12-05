@@ -61,8 +61,10 @@ def synchronize_registry_entry(
     registry_type: str,
     source_identifier: str,
     entry_reference: str,
+    custom_values: dict | None = None,
     actor=None,
 ) -> RegisterEntry:
+    action_custom_values = dict(custom_values or {})
     try:
         register_book = RegisterBook.objects.select_related(
             'template_version'
@@ -132,17 +134,18 @@ def synchronize_registry_entry(
             entry_reference=normalized_reference,
             entry_date=registry_record_date,
             status=RegisterEntry.Status.DRAFT,
+            custom_values=dict(action_custom_values or {}),
             created_by=authenticated_actor,
             updated_by=authenticated_actor,
         )
     else:
         register_entry = existing_entry
         register_entry.register_book_year = register_book_year
-        register_entry.template_version = register_book.template_version
         register_entry.entry_number = entry_number
         register_entry.entry_reference = normalized_reference
         register_entry.entry_date = registry_record_date
         register_entry.updated_by = authenticated_actor
+        register_entry.custom_values = dict(action_custom_values or {})
         register_entry.save()
 
     if entry_number and register_book_year.next_entry_number <= entry_number:

@@ -184,9 +184,14 @@ class RegisterTemplateVersion(SCD1):
 
     @with_tenant_schema
     def _validate_published_version_is_unchanged(self):
+        if getattr(self, '_workflow_transition_in_progress', False):
+            return
         if self.pk:
             previous_version = type(self).objects.filter(pk=self.pk).first()
-            if previous_version and previous_version.status == self.Status.PUBLISHED:
+            if previous_version and previous_version.status in {
+                self.Status.PUBLISHED,
+                self.Status.RETIRED,
+            }:
                 raise ValidationError(
                     'Objavljena verzija predloška je nepromjenjiva. Izradite novu verziju.'
                 )
@@ -194,17 +199,23 @@ class RegisterTemplateVersion(SCD1):
     def clean(self):
         super().clean()
         self._validate_published_version_is_unchanged()
+        from isprave.services.template_schema import validate_template_definition
+
+        validate_template_definition(self)
 
     @with_tenant_schema
     def save(self, *args, **kwargs):
         self._validate_published_version_is_unchanged()
+        from isprave.services.template_schema import validate_template_definition
+
+        validate_template_definition(self)
         return super().save(*args, **kwargs)
 
     @with_tenant_schema
     def delete(self, *args, **kwargs):
-        if self.status == self.Status.PUBLISHED:
+        if self.status in {self.Status.PUBLISHED, self.Status.RETIRED}:
             raise ValidationError(
-                'Objavljena verzija predloška ne može se brisati.'
+                'Objavljena ili povučena verzija predloška ne može se brisati.'
             )
         return super().delete(*args, **kwargs)
 
@@ -278,6 +289,32 @@ class RegisterBook(SCD1):
         super().clean()
         if self.year_from and self.year_until and self.year_until < self.year_from:
             raise ValidationError({'year_until': 'Završna godina ne smije biti prije početne.'})
+        self._validate_active_template_is_published()
+
+    def _validate_active_template_is_published(self):
+        if (
+            self.status in {self.Status.ACTIVE, self.Status.LOCKED}
+            and self.template_version_id
+            and self.template_version.status != RegisterTemplateVersion.Status.PUBLISHED
+        ):
+            raise ValidationError({
+                'template_version': (
+                    'Aktivna matična knjiga mora koristiti objavljenu verziju predloška.'
+                ),
+            })
+
+    @with_tenant_schema
+    def save(self, *args, **kwargs):
+        self._validate_active_template_is_published()
+        if self.pk and not getattr(self, '_workflow_transition_in_progress', False):
+            previous_status = type(self).objects.filter(pk=self.pk).values_list(
+                'status', flat=True
+            ).first()
+            if previous_status == self.Status.LOCKED:
+                raise ValidationError(
+                    'Zaključana matična knjiga ne može se izravno mijenjati.'
+                )
+        return super().save(*args, **kwargs)
 
 
 class RegisterBookYear(SCD1):
@@ -313,6 +350,18 @@ class RegisterBookYear(SCD1):
     def __str__(self):
         return f'{self.register_book.title} · {self.year}'
 
+    @with_tenant_schema
+    def save(self, *args, **kwargs):
+        if self.pk and not getattr(self, '_workflow_transition_in_progress', False):
+            previous_status = type(self).objects.filter(pk=self.pk).values_list(
+                'status', flat=True
+            ).first()
+            if previous_status in {self.Status.LOCKED, self.Status.ARCHIVED}:
+                raise ValidationError(
+                    'Zaključana ili arhivirana godina knjige ne može se mijenjati.'
+                )
+        return super().save(*args, **kwargs)
+
 
 class GeneralRegisterEntry(FCTA):
     """A non-sacramental entry in a parish register book."""
@@ -321,6 +370,14 @@ class GeneralRegisterEntry(FCTA):
     register_book_year = models.ForeignKey('isprave.RegisterBookYear',
         verbose_name='Godina knjige',
         on_delete=models.PROTECT,
+        related_name='general_entries',
+    )
+    template_version = models.ForeignKey(
+        'isprave.RegisterTemplateVersion',
+        verbose_name='Verzija predloška',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name='general_entries',
     )
     registry_reference = models.CharField('Matični broj', max_length=100, blank=True)
@@ -332,6 +389,9 @@ class GeneralRegisterEntry(FCTA):
     )
     operational_status = models.CharField(
         'Status', max_length=60, default='upisano', db_index=True
+    )
+    custom_values = models.JSONField(
+        'Dodatna polja predloška', default=dict, blank=True
     )
 
     class Meta:
@@ -348,6 +408,56 @@ class GeneralRegisterEntry(FCTA):
 
     def __str__(self):
         return self.registry_reference or self.subject_name
+
+    def clean(self):
+        super().clean()
+        self._validate_template_binding()
+        self._validate_template_version_is_unchanged()
+        from isprave.services.template_schema import validate_model_custom_values
+
+        validate_model_custom_values(self.template_version, self.custom_values)
+
+    def _validate_template_binding(self):
+        expected_version_id = (
+            self.register_book_year.register_book.template_version_id
+            if self.register_book_year_id else None
+        )
+        if self._state.adding and self.template_version_id != expected_version_id:
+            raise ValidationError({
+                'template_version': 'Zapis mora koristiti verziju predloška svoje knjige.',
+            })
+        if (
+            self.template_version_id
+            and self.template_version.status != RegisterTemplateVersion.Status.PUBLISHED
+            and self._state.adding
+        ):
+            raise ValidationError({
+                'template_version': 'Zapis se smije izraditi samo prema objavljenoj verziji.',
+            })
+
+    @with_tenant_schema
+    def _validate_template_version_is_unchanged(self):
+        if self._state.adding:
+            return
+        previous_version_id = type(self).objects.filter(pk=self.pk).values_list(
+            'template_version_id', flat=True
+        ).first()
+        if previous_version_id and previous_version_id != self.template_version_id:
+            raise ValidationError({
+                'template_version': (
+                    'Verzija predloška postojećeg zapisa je trajna. '
+                    'Za novu verziju izradite novi zapis.'
+                ),
+            })
+
+    @with_tenant_schema
+    def save(self, *args, **kwargs):
+        self._validate_template_binding()
+        self._validate_template_version_is_unchanged()
+        from isprave.services.template_schema import validate_model_custom_values
+
+        validate_model_custom_values(self.template_version, self.custom_values)
+        return super().save(*args, **kwargs)
 
 
 class RegisterEntry(FCTA):
@@ -427,12 +537,56 @@ class RegisterEntry(FCTA):
             validation_errors['register_book_year'] = 'Knjiga mora pripadati istoj župi.'
         if self.previous_entry_id and self.previous_entry.parish_id != self.parish_id:
             validation_errors['previous_entry'] = 'Prethodni zapis mora pripadati istoj župi.'
+        if self.previous_entry_id and self.previous_entry_id == self.pk:
+            validation_errors['previous_entry'] = 'Zapis ne može biti vlastiti prethodnik.'
+        if self.previous_entry_id and not self.correction_reason.strip():
+            validation_errors['correction_reason'] = 'Razlog ispravka je obvezan.'
         if validation_errors:
             raise ValidationError(validation_errors)
+        self._validate_template_binding()
+        self._validate_template_version_is_unchanged()
+        from isprave.services.template_schema import validate_model_custom_values
+
+        validate_model_custom_values(self.template_version, self.custom_values)
         self._validate_locked_entry_is_unchanged()
+
+    def _validate_template_binding(self):
+        expected_version_id = (
+            self.register_book_year.register_book.template_version_id
+            if self.register_book_year_id else None
+        )
+        if self._state.adding and self.template_version_id != expected_version_id:
+            raise ValidationError({
+                'template_version': 'Upis mora koristiti verziju predloška svoje knjige.',
+            })
+        if (
+            self.template_version.status
+            != RegisterTemplateVersion.Status.PUBLISHED
+            and self._state.adding
+        ):
+            raise ValidationError({
+                'template_version': 'Upis se smije izraditi samo prema objavljenoj verziji.',
+            })
+
+    @with_tenant_schema
+    def _validate_template_version_is_unchanged(self):
+        if self._state.adding:
+            return
+        previous_version_id = type(self).objects.filter(pk=self.pk).values_list(
+            'template_version_id', flat=True
+        ).first()
+        if previous_version_id != self.template_version_id:
+            raise ValidationError({
+                'template_version': (
+                    'Verzija predloška matičnog upisa je trajna. '
+                    'Ispravak mora nastati kao novi povezani zapis.'
+                ),
+            })
 
     @with_tenant_schema
     def _validate_locked_entry_is_unchanged(self):
+        if getattr(self, '_workflow_transition_in_progress', False):
+            return
         if self.pk:
             previous_status = type(self).objects.filter(pk=self.pk).values_list(
                 'status', flat=True
@@ -444,6 +598,11 @@ class RegisterEntry(FCTA):
 
     @with_tenant_schema
     def save(self, *args, **kwargs):
+        self._validate_template_binding()
+        self._validate_template_version_is_unchanged()
+        from isprave.services.template_schema import validate_model_custom_values
+
+        validate_model_custom_values(self.template_version, self.custom_values)
         self._validate_locked_entry_is_unchanged()
         return super().save(*args, **kwargs)
 

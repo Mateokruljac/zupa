@@ -92,10 +92,13 @@
       {% endif %}
     </div>
     <footer class="submission-detail-actions">
-      {% if selected_submission.status == 'nova' %}
-      <form method="post" class="submission-secondary-actions">{% csrf_token %}<input type="hidden" name="submission_id" value="{{ selected_submission.id }}"><button type="submit" name="action" value="mark_submission_duplicate" class="btn btn-ghost">Označi kao duplikat</button><button type="submit" name="action" value="archive_submission" class="btn btn-ghost">Arhiviraj bez uvoza</button></form>
+      {% if 'start_review' in selected_submission.allowedActionNames or 'mark_duplicate' in selected_submission.allowedActionNames or 'archive' in selected_submission.allowedActionNames %}
+      <form method="post" class="submission-secondary-actions">{% csrf_token %}<input type="hidden" name="submission_id" value="{{ selected_submission.id }}">{% if 'start_review' in selected_submission.allowedActionNames %}<button type="submit" name="action" value="start_submission_review" class="btn btn-ghost">Preuzmi u obradu</button>{% endif %}{% if 'mark_duplicate' in selected_submission.allowedActionNames %}<button type="submit" name="action" value="mark_submission_duplicate" class="btn btn-ghost">Označi kao duplikat</button>{% endif %}{% if 'archive' in selected_submission.allowedActionNames %}<button type="submit" name="action" value="archive_submission" class="btn btn-ghost">Arhiviraj bez uvoza</button>{% endif %}</form>
+      {% endif %}
+      {% if 'convert' in selected_submission.allowedActionNames %}
       <form method="post" class="submission-import-action">{% csrf_token %}<input type="hidden" name="action" value="import_submission"><input type="hidden" name="submission_id" value="{{ selected_submission.id }}">{% if selected_submission.formType == 'prijava-krizma' or selected_submission.formType == 'prijava-pricest' or selected_submission.type == 'prijava-krizma' or selected_submission.type == 'prijava-pricest' %}<label>Godina priprave <input type="number" name="year" value="{{ import_year }}" min="1900" max="2100"></label>{% else %}<input type="hidden" name="year" value="{{ import_year }}">{% endif %}<button type="submit" class="btn btn-primary" {% if not selected_submission.consentGranted %}disabled title="Privola nije evidentirana"{% endif %}>Uvezi u evidenciju</button></form>
-      {% else %}
+      {% endif %}
+      {% if 'reopen' in selected_submission.allowedActionNames %}
       <form method="post">{% csrf_token %}<input type="hidden" name="action" value="reopen_submission"><input type="hidden" name="submission_id" value="{{ selected_submission.id }}"><button type="submit" class="btn btn-ghost">Vrati među nove</button></form>
       {% endif %}
       <a href="?status={{ submission_filters.status }}{% if submission_filters.type %}&type={{ submission_filters.type }}{% endif %}{% if submission_filters.q %}&q={{ submission_filters.q|urlencode }}{% endif %}" class="btn btn-secondary">Zatvori</a>

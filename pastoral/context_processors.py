@@ -1,11 +1,14 @@
 import re
 
 from django.conf import settings
+from django.db import connection
 from django.db.models import Q
 from django.utils import timezone
+from django_tenants.utils import get_public_schema_name
 
 from pastoral.models import Parish, ParishMembership
 from pastoral.services.data import ParishDataService
+from pastoral.services.tenant_settings import TenantSettingsService
 from pastoral.services.admin_interface_theme import (
     synchronize_admin_interface_theme,
 )
@@ -14,21 +17,44 @@ from pastoral.services.permissions import (
     current_nav_page,
     filter_nav,
     group_nav_sections,
+    sidebar_visibility_from_settings,
 )
 
 
 def current_platform_color() -> dict:
     from django.db.utils import ProgrammingError
 
-    from core.models import Settings
-
     try:
-        return Settings.load_platform_color()
+        return TenantSettingsService.load_appearance()
     except ProgrammingError:
+        from core.models import Settings
+
         return Settings.default_platform_color()
 
 
 THEME_COLOR_PATTERN = re.compile(r'^#[0-9a-fA-F]{6}$')
+PUBLIC_ADMIN_THEME = {
+    'primary_color': '#4A3D6B',
+    'accent_color': '#9A8FB8',
+}
+
+
+def _is_public_schema() -> bool:
+    return getattr(connection, 'schema_name', None) == get_public_schema_name()
+
+
+def _public_control_plane_context() -> dict:
+    """Public admin must never query tables which exist only in tenant schemas."""
+    from core.models import Settings
+
+    platform_color = Settings.default_platform_color()
+    return {
+        'technical_admin_theme': PUBLIC_ADMIN_THEME,
+        'platform_color': platform_color,
+        'parish_settings': platform_color,
+        'nav_items': [],
+        'nav_sections': [],
+    }
 
 
 def _valid_theme_color(color_value, fallback_color):
@@ -68,8 +94,11 @@ def _technical_admin_theme(request):
             .first()
         )
 
-    parish_settings = dict(selected_parish.settings if selected_parish else {})
-    parish_settings.update(current_platform_color())
+    parish_settings = (
+        TenantSettingsService(selected_parish).load()
+        if selected_parish
+        else current_platform_color()
+    )
     legacy_theme = parish_settings.get('theme') or {}
     technical_admin_theme = {
         'primary_color': _valid_theme_color(
@@ -89,6 +118,9 @@ def _technical_admin_theme(request):
 
 
 def pastoral_globals(request):
+    if _is_public_schema():
+        return _public_control_plane_context()
+
     platform_color = current_platform_color()
     is_technical_admin = (
         request.resolver_match
@@ -112,7 +144,11 @@ def pastoral_globals(request):
         parish_data = parish_data_service.load()
     tenant_context = getattr(request, 'tenant_context', None)
     active_role = tenant_context.role if tenant_context else request.user.role
-    navigation_items = filter_nav(active_role, current_page)
+    navigation_items = filter_nav(
+        active_role,
+        current_page,
+        sidebar_visibility_from_settings(parish_settings),
+    )
     return {
         'platform_color': platform_color,
         'parish_settings': parish_settings,

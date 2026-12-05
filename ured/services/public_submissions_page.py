@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
+from core.workflows import available_transition_payloads
+from ured.models import PublicSubmission
+
 
 FORM_LABELS = {
     'prijava-krizma': 'Krizma',
@@ -402,6 +405,20 @@ def public_submissions_context(parish_data: dict, request) -> dict:
     form_type_filter = request.GET.get('type') or ''
     search_term = _normalized_text(request.GET.get('q'))
     all_submissions = _enrich_submissions(parish_data)
+    submission_rows = {
+        row.public_identifier: row
+        for row in PublicSubmission.objects.filter(
+            public_identifier__in=[item.get('id') for item in all_submissions]
+        )
+    }
+    for submission in all_submissions:
+        row = submission_rows.get(submission.get('id'))
+        submission['allowedActions'] = (
+            available_transition_payloads(row, actor=request.user) if row else []
+        )
+        submission['allowedActionNames'] = [
+            action['action'] for action in submission['allowedActions']
+        ]
 
     visible_submissions = list(all_submissions)
     if status_filter == 'obradeno':

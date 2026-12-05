@@ -63,6 +63,7 @@ def attach_ured_forms(
                 'title': selected_event.get('title', ''),
                 'event_date': selected_event.get('date') or selected_date,
                 'event_time': selected_event.get('time') or None,
+                'end_time': selected_event.get('endTime') or None,
                 'place': selected_event.get('place', ''),
                 'event_type': selected_event.get('type', 'pastoral'),
                 'owner': selected_event.get('owner', ''),

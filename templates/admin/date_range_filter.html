@@ -1,0 +1,23 @@
+{% load i18n %}
+<details data-filter-title="{{ title }}" open>
+  <summary>{{ title }}</summary>
+  <form method="get" class="admin-date-range-filter">
+    {% for key, value in spec.other_parameters %}
+      <input type="hidden" name="{{ key }}" value="{{ value }}">
+    {% endfor %}
+    <div style="padding: 8px 10px 10px; display: grid; gap: 8px;">
+      <label>
+        <span style="display:block; margin-bottom:3px;">{% translate "Od" %}</span>
+        <input type="date" name="{{ spec.lookup_kwarg_since }}" value="{{ spec.lookup_val_since }}" style="width:100%; box-sizing:border-box;">
+      </label>
+      <label>
+        <span style="display:block; margin-bottom:3px;">{% translate "Do" %}</span>
+        <input type="date" name="{{ spec.lookup_kwarg_until }}" value="{{ spec.lookup_val_until }}" style="width:100%; box-sizing:border-box;">
+      </label>
+      <button type="submit" class="button">{% translate "Primijeni" %}</button>
+      {% for choice in choices %}
+        <a href="{{ choice.query_string|iriencode }}">{{ choice.display }}</a>
+      {% endfor %}
+    </div>
+  </form>
+</details>

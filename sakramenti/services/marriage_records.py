@@ -7,6 +7,9 @@ from decimal import Decimal, InvalidOperation
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
+from core.workflows import perform_transition
+from core.utils import parse_iso_time
+from pastoral.services.resource_availability import reserve_sacramental_event
 from sakramenti.models import (
     EventParticipant,
     MarriageDetails,
@@ -142,6 +145,8 @@ def relational_weddings_as_dictionaries(parish: Parish) -> list[dict]:
             'notes': marriage_details.notes or '',
             'couple': marriage_details.couple_display_name,
             'weddingDate': _date_as_text(marriage_details.marriage_date or wedding_event.event_date),
+            'weddingTime': wedding_event.event_time.strftime('%H:%M') if wedding_event.event_time else '',
+            'durationMinutes': wedding_event.duration_minutes,
             'marriagePlace': marriage_details.marriage_place or wedding_event.place_name,
             'church': marriage_details.marriage_place or wedding_event.place_name,
             'preparatorySessions': marriage_details.preparatory_sessions,
@@ -155,6 +160,12 @@ def relational_weddings_as_dictionaries(parish: Parish) -> list[dict]:
             'stipend': float(marriage_details.stipend),
             'stipendPaid': marriage_details.stipend_paid,
             'registryNo': register_entry.entry_reference if register_entry else '',
+            '_templateValues': (
+                dict(register_entry.custom_values or {}) if register_entry else {}
+            ),
+            'templateVersionId': (
+                str(register_entry.template_version_id) if register_entry else ''
+            ),
         })
     return wedding_records
 
@@ -368,6 +379,12 @@ def _synchronize_wedding(parish: Parish, wedding_record: dict) -> SacramentalEve
     wedding_event.event_date = _parse_optional_date(
         wedding_record.get('weddingDate')
     )
+    wedding_event.event_time = parse_iso_time(
+        wedding_record.get('weddingTime') or wedding_record.get('time')
+    )
+    wedding_event.duration_minutes = max(
+        1, int(wedding_record.get('durationMinutes') or 60)
+    )
     wedding_event.place_name = str(wedding_record.get('church') or '').strip()
     wedding_event.minister_name = str(
         wedding_record.get('celebrant') or ''
@@ -375,7 +392,11 @@ def _synchronize_wedding(parish: Parish, wedding_record: dict) -> SacramentalEve
     wedding_event.liturgical_tradition = parish.default_liturgical_tradition
     wedding_event.canonical_tradition = parish.canonical_tradition_for_events()
     if wedding_event.status == SacramentalEvent.Status.CANCELLED:
-        wedding_event.status = SacramentalEvent.Status.DRAFT
+        perform_transition(
+            wedding_event,
+            'reopen',
+            metadata={'source': 'marriage_reconciliation'},
+        )
     wedding_event.save()
 
     _synchronize_spouses(parish, wedding_event, wedding_record)
@@ -403,6 +424,7 @@ def _synchronize_wedding(parish: Parish, wedding_record: dict) -> SacramentalEve
     for name, value in values.items():
         setattr(details, name, value)
     details.save(update_fields=(tuple(values) if details.pk else None))
+    reserve_sacramental_event(wedding_event, confirm_warnings=True)
     return wedding_event
 
 
@@ -423,4 +445,16 @@ def reconcile_wedding_records(parish: Parish, wedding_records: list[dict]) -> No
         parish=parish,
         event_type=SacramentalEvent.EventType.MARRIAGE,
     ).exclude(id__in=retained_event_ids)
-    removed_events.update(status=SacramentalEvent.Status.CANCELLED)
+    for removed_event in removed_events.exclude(
+        status=SacramentalEvent.Status.CANCELLED
+    ):
+        if removed_event.status in {
+            SacramentalEvent.Status.DRAFT,
+            SacramentalEvent.Status.CONFIRMED,
+            SacramentalEvent.Status.LEGACY_IMPORTED,
+        }:
+            perform_transition(
+                removed_event,
+                'cancel',
+                metadata={'source': 'marriage_reconciliation'},
+            )

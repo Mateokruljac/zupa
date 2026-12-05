@@ -1,5 +1,6 @@
 from django.db import connection
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.forms import Form
 from django.utils import timezone
 
@@ -108,44 +109,55 @@ def build_submission_payload(form_slug: str, form: Form) -> dict:
     }
 
 
-def dispatch_public_submission_email(form_slug: str, payload: dict, *, timeout: int = 20) -> tuple[bool, dict]:
-    svc = ParishDataService()
+def public_submission_email_message(submission) -> dict:
+    """Izgradi poruku isključivo iz već spremljene tenant prijave."""
+    form_slug = str(submission.form_type or '')
+    template_base = EMAIL_TEMPLATES.get(form_slug)
+    if not template_base:
+        raise ValidationError('Vrsta javne prijave nema e-mail predložak.')
+
+    svc = ParishDataService(submission.parish)
     parish_settings = svc.load_settings()
     recipient = parish_settings.get('email') or getattr(settings, 'OTP_RECIPIENT', '')
+    if not recipient:
+        raise ValidationError('Župa nema postavljenu adresu za obavijesti.')
 
-    template_base = EMAIL_TEMPLATES[form_slug]
+    extra = submission.extra if isinstance(submission.extra, dict) else {}
+    display_fields = extra.get('displayFields', [])
+    if not isinstance(display_fields, list):
+        display_fields = []
     context = {
-        'form_title': payload.get('name', ''),
-        'submitted_at': payload.get('submittedAt', ''),
-        'fields': payload.get('displayFields', []),
-        'phone': payload.get('phone', ''),
-        'email': payload.get('email', ''),
-        'address': payload.get('address', ''),
+        'form_title': submission.person_name or '',
+        'submitted_at': submission.submitted_at or extra.get('submittedAt', ''),
+        'fields': display_fields,
+        'phone': submission.phone or '',
+        'email': submission.email or '',
+        'address': submission.address or '',
         'parish_name': parish_settings.get('shortName') or parish_settings.get('name') or 'Pastoral',
         'parish_email': parish_settings.get('email', ''),
         'parish_phone': parish_settings.get('phone', ''),
         'primary_color': parish_settings.get('primaryColor', '#5c2e3a'),
         'accent_color': parish_settings.get('accentColor', '#b8922a'),
     }
+    return {
+        'recipient': recipient,
+        'subject': EMAIL_SUBJECTS.get(form_slug, 'Nova javna prijava'),
+        'template_base': template_base,
+        'context': context,
+    }
 
-    task = send_public_submission_task.delay(
-        to_email=recipient,
-        subject=EMAIL_SUBJECTS.get(form_slug, 'Nova javna prijava'),
-        template_base=template_base,
-        context=context,
-        schema_name=getattr(connection, 'schema_name', None),
-    )
 
+def dispatch_public_submission_email(submission) -> tuple[bool, dict]:
+    """U broker šalje samo tenant shemu i tehnički ID spremljene prijave."""
     try:
-        result = task.get(timeout=timeout)
-    except Exception as exc:
+        task = send_public_submission_task.delay(
+            submission_id=str(submission.pk),
+            schema_name=getattr(connection, 'schema_name', None),
+        )
+    except Exception:
         return False, {
-            'error': 'mail_timeout',
-            'detail': str(exc),
-            'recipient': recipient,
+            'error': 'mail_queue_failed',
+            'detail': 'E-mail obavijest nije moguće staviti u red za slanje.',
         }
 
-    if not result.get('ok'):
-        return False, result
-
-    return True, result
+    return True, {'ok': True, 'queued': True, 'task_id': task.id}

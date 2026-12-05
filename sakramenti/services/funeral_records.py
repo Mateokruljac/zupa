@@ -7,6 +7,9 @@ from decimal import Decimal, InvalidOperation
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
+from core.workflows import perform_transition
+from core.utils import parse_iso_time
+from pastoral.services.resource_availability import reserve_sacramental_event
 from sakramenti.models import (
     EventParticipant,
     FuneralDetails,
@@ -112,6 +115,8 @@ def relational_funerals_as_dictionaries(parish: Parish) -> list[dict]:
             'burialPlace': funeral_details.burial_place or funeral_event.place_name,
             'burialDate': _date_as_text(funeral_details.burial_date or funeral_event.event_date),
             'funeralDate': _date_as_text(funeral_details.burial_date or funeral_event.event_date),
+            'funeralTime': funeral_event.event_time.strftime('%H:%M') if funeral_event.event_time else '',
+            'durationMinutes': funeral_event.duration_minutes,
             'ministerFirstName': funeral_details.minister_first_name,
             'ministerLastName': funeral_details.minister_last_name,
             'celebrant': ' '.join(filter(None, (funeral_details.minister_first_name, funeral_details.minister_last_name))) or funeral_event.minister_name,
@@ -127,6 +132,12 @@ def relational_funerals_as_dictionaries(parish: Parish) -> list[dict]:
             'stipend': float(funeral_details.stipend),
             'stipendPaid': funeral_details.stipend_paid,
             'registryNo': register_entry.entry_reference if register_entry else '',
+            '_templateValues': (
+                dict(register_entry.custom_values or {}) if register_entry else {}
+            ),
+            'templateVersionId': (
+                str(register_entry.template_version_id) if register_entry else ''
+            ),
         })
     return funeral_records
 
@@ -295,6 +306,12 @@ def _synchronize_funeral(parish: Parish, funeral_record: dict) -> SacramentalEve
         or str(funeral_record.get('celebrant') or '').strip()
     )
     funeral_event.event_date = burial_date
+    funeral_event.event_time = parse_iso_time(
+        funeral_record.get('funeralTime') or funeral_record.get('time')
+    )
+    funeral_event.duration_minutes = max(
+        1, int(funeral_record.get('durationMinutes') or 60)
+    )
     funeral_event.place_name = str(
         burial_place
     ).strip()
@@ -304,7 +321,11 @@ def _synchronize_funeral(parish: Parish, funeral_record: dict) -> SacramentalEve
     funeral_event.liturgical_tradition = parish.default_liturgical_tradition
     funeral_event.canonical_tradition = parish.canonical_tradition_for_events()
     if funeral_event.status == SacramentalEvent.Status.CANCELLED:
-        funeral_event.status = SacramentalEvent.Status.DRAFT
+        perform_transition(
+            funeral_event,
+            'reopen',
+            metadata={'source': 'funeral_reconciliation'},
+        )
     funeral_event.save()
 
     _synchronize_recipient(parish, funeral_event, deceased_name)
@@ -326,6 +347,7 @@ def _synchronize_funeral(parish: Parish, funeral_record: dict) -> SacramentalEve
     funeral_details.save(
         update_fields=(tuple(values) if funeral_details.pk else None)
     )
+    reserve_sacramental_event(funeral_event, confirm_warnings=True)
     return funeral_event
 
 
@@ -342,9 +364,20 @@ def reconcile_funeral_records(parish: Parish, funeral_records: list[dict]) -> No
         funeral_event = _synchronize_funeral(parish, funeral_record)
         retained_event_ids.append(funeral_event.id)
 
-    SacramentalEvent.objects.filter(
+    removed_events = SacramentalEvent.objects.filter(
         parish=parish,
         event_type=SacramentalEvent.EventType.FUNERAL,
-    ).exclude(id__in=retained_event_ids).update(
+    ).exclude(id__in=retained_event_ids)
+    for removed_event in removed_events.exclude(
         status=SacramentalEvent.Status.CANCELLED
-    )
+    ):
+        if removed_event.status in {
+            SacramentalEvent.Status.DRAFT,
+            SacramentalEvent.Status.CONFIRMED,
+            SacramentalEvent.Status.LEGACY_IMPORTED,
+        }:
+            perform_transition(
+                removed_event,
+                'cancel',
+                metadata={'source': 'funeral_reconciliation'},
+            )

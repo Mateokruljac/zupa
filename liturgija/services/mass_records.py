@@ -31,6 +31,7 @@ def mass_schedule_slot_as_legacy_record(slot: MassScheduleSlot) -> dict:
         'id': str(slot.id),
         'day': slot.day_label or '',
         'time': slot.mass_time or '',
+        'durationMinutes': slot.duration_minutes,
         'weekdays': list(slot.weekdays or []),
         'location': slot.location or '',
         'notes': slot.notes or '',
@@ -68,7 +69,12 @@ def mass_exception_as_legacy_record(exception: MassException) -> dict:
 
 def bulletin_issue_as_legacy_record(issue: BulletinIssue) -> dict:
     """Red tablice listića → dict koji čita JS i povijest izdanja."""
-    layout = issue.layout if isinstance(issue.layout, dict) else {}
+    from liturgija.services.html_sanitization import (
+        sanitize_listic_document_html,
+        sanitize_listic_layout,
+    )
+
+    layout = sanitize_listic_layout(issue.layout)
     return {
         'id': str(issue.id),
         'weekStart': iso_or_empty(issue.week_start),
@@ -76,7 +82,7 @@ def bulletin_issue_as_legacy_record(issue: BulletinIssue) -> dict:
         'title': issue.title or '',
         'status': issue.status or BulletinIssue.Status.PUBLISHED,
         'layoutSnapshot': copy.deepcopy(layout),
-        'renderedHtml': issue.rendered_html or '',
+        'renderedHtml': sanitize_listic_document_html(issue.rendered_html),
         'createdAt': issue.created_at.isoformat() if issue.created_at else '',
         'updatedAt': issue.updated_at.isoformat() if issue.updated_at else '',
     }
@@ -113,6 +119,7 @@ def mass_schedule_slot_field_defaults_from_legacy(record: dict) -> dict:
     return {
         'day_label': str(record.get('day') or ''),
         'mass_time': str(record.get('time') or ''),
+        'duration_minutes': max(1, int(record.get('durationMinutes') or 60)),
         'weekdays': _weekdays_list(record.get('weekdays')),
         'location': str(record.get('location') or ''),
         'notes': str(record.get('notes') or ''),

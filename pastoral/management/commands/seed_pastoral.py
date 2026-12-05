@@ -30,7 +30,8 @@ class Command(BaseCommand):
                 user.save()
             user.set_password('pastoral-demo')
             user.is_staff = role in ('zupnik', 'upravitelj')
-            user.is_superuser = role == 'zupnik'
+            if not user.is_platform_owner:
+                user.is_superuser = False
             user.save()
             self.stdout.write(f'  {email} ({role})')
 

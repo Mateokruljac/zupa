@@ -11,7 +11,11 @@ from __future__ import annotations
 import copy
 from decimal import Decimal, InvalidOperation
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
+
+from core.workflows import perform_transition, workflow_definition
+from core.scheduling import release_resources
 from django.db.models import Prefetch
 
 from core.models import close_current_scd2_rows
@@ -41,6 +45,14 @@ from liturgija.services.mass_records import (
     mass_schedule_slot_as_legacy_record,
     mass_schedule_slot_field_defaults_from_legacy,
     parse_optional_uuid,
+)
+from liturgija.services.schedule_conflicts import (
+    recurring_mass_conflicts,
+    reservation_conflicts_for_recurring_mass,
+)
+from pastoral.services.resource_availability import (
+    reserve_calendar_event,
+    reserve_pastoral_visit,
 )
 from ured.services.office_records import (
     announcement_as_legacy_record,
@@ -145,9 +157,16 @@ def _replace_list_collection(model, parish: Parish, records: list, *, id_prefix:
             public_identifier=public_identifier,
             defaults={'payload': payload},
         )
-    model.objects.filter(parish=parish).exclude(
+    removed = model.objects.filter(parish=parish).exclude(
         public_identifier__in=keep_identifiers,
-    ).delete()
+    )
+    if model._meta.label_lower == 'ured.parishcalendarevent':
+        for public_identifier in removed.values_list('public_identifier', flat=True):
+            release_resources(
+                source_model=model._meta.label_lower,
+                source_id=public_identifier,
+            )
+    removed.delete()
 
 
 @with_tenant_schema
@@ -167,14 +186,92 @@ def _replace_typed_collection(
         payload = copy.deepcopy(record)
         payload.setdefault('id', public_identifier)
         keep_identifiers.add(public_identifier)
-        model.objects.update_or_create(
+        defaults = defaults_from_legacy(payload)
+        instance = model.objects.filter(
             parish=parish,
             public_identifier=public_identifier,
-            defaults=defaults_from_legacy(payload),
-        )
-    model.objects.filter(parish=parish).exclude(
+        ).first()
+        scheduling_changed = _scheduling_values_changed(instance, defaults)
+        if model._meta.label_lower == 'ured.publicsubmission':
+            from ured.services.public_submission_commands import (
+                save_public_submission,
+            )
+
+            if instance is None:
+                instance = model(
+                    parish=parish,
+                    public_identifier=public_identifier,
+                    **defaults,
+                )
+            else:
+                for field_name, field_value in defaults.items():
+                    setattr(instance, field_name, field_value)
+            save_public_submission(
+                instance,
+                source='operational_store_compatibility',
+            )
+        elif instance is None:
+            instance = model(
+                parish=parish,
+                public_identifier=public_identifier,
+                **defaults,
+            )
+            instance.save()
+        else:
+            _save_with_workflow_status(instance, defaults)
+        if scheduling_changed:
+            _sync_typed_schedule(instance)
+    removed = model.objects.filter(parish=parish).exclude(
         public_identifier__in=keep_identifiers,
-    ).delete()
+    )
+    if model._meta.label_lower == 'ured.publicsubmission':
+        return
+    if model._meta.label_lower == 'ured.parishcalendarevent':
+        for public_identifier in removed.values_list('public_identifier', flat=True):
+            release_resources(
+                source_model=model._meta.label_lower,
+                source_id=public_identifier,
+            )
+    removed.delete()
+
+
+_SCHEDULING_FIELD_NAMES = {
+    'ured.parishcalendarevent': (
+        'event_date', 'event_time', 'end_time', 'place', 'owner',
+    ),
+    'zupa_vjernici.pastoralvisit': (
+        'scheduled_on', 'scheduled_time', 'duration_minutes', 'address', 'priest',
+    ),
+}
+
+
+def _scheduling_values_changed(instance, defaults: dict) -> bool:
+    if instance is None:
+        return True
+    field_names = _SCHEDULING_FIELD_NAMES.get(instance._meta.label_lower, ())
+    return any(
+        getattr(instance, field_name) != defaults.get(field_name)
+        for field_name in field_names
+    )
+
+
+def _sync_typed_schedule(instance) -> None:
+    label = instance._meta.label_lower
+    if label != 'ured.parishcalendarevent':
+        return
+    if instance.event_date is None:
+        release_resources(source_model=label, source_id=instance.public_identifier)
+        return
+    reserve_calendar_event(
+        event_id=instance.public_identifier,
+        title=instance.title,
+        event_date=instance.event_date,
+        event_time=instance.event_time,
+        end_time=instance.end_time,
+        place=instance.place,
+        owner=instance.owner,
+        confirm_warnings=True,
+    )
 
 
 def _replace_uuid_model_collection(
@@ -196,12 +293,43 @@ def _replace_uuid_model_collection(
         instance = model.objects.filter(pk=pk).first() if pk else None
         if instance is None:
             instance = model(**defaults)
+            instance.save()
         else:
-            for field_name, field_value in defaults.items():
-                setattr(instance, field_name, field_value)
-        instance.save()
+            _save_with_workflow_status(instance, defaults)
         keep_pks.add(instance.pk)
     model.objects.exclude(pk__in=keep_pks).delete()
+
+
+def _save_with_workflow_status(instance, defaults: dict) -> None:
+    """Kompatibilni dict upsert ne smije zaobići deklarirani prijelaz."""
+    definition = workflow_definition(instance)
+    values = dict(defaults)
+    desired_status = None
+    if definition and definition.status_field in values:
+        desired_status = values.pop(definition.status_field)
+    for field_name, field_value in values.items():
+        setattr(instance, field_name, field_value)
+    instance.save()
+    if definition is None or desired_status == getattr(
+        instance, definition.status_field
+    ):
+        return
+    current_status = str(getattr(instance, definition.status_field))
+    transition_rule = next((
+        rule for rule in definition.transitions
+        if not rule.internal_only
+        and current_status in rule.sources
+        and rule.target == desired_status
+    ), None)
+    if transition_rule is None:
+        raise ValidationError(
+            f'Nema dopuštenog prijelaza iz „{current_status}” u „{desired_status}”.'
+        )
+    perform_transition(
+        instance,
+        transition_rule.action,
+        metadata={'source': 'operational_store_compatibility'},
+    )
 
 
 # key → (model, defaults_from_legacy, optional skip_defaults)
@@ -227,8 +355,74 @@ _LITURGICAL_SAVERS = {
 }
 
 
+def _mass_schedule_candidates(records: list) -> list[dict]:
+    candidates = []
+    for index, record in enumerate(records or []):
+        if not isinstance(record, dict):
+            continue
+        defaults = mass_schedule_slot_field_defaults_from_legacy(record)
+        candidates.append({
+            'id': str(record.get('id') or f'__new_{index}'),
+            'day': defaults['day_label'],
+            'time': defaults['mass_time'],
+            'durationMinutes': defaults['duration_minutes'],
+            'weekdays': defaults['weekdays'],
+            'location': defaults['location'],
+            'validFrom': (
+                defaults['valid_from'].isoformat() if defaults['valid_from'] else ''
+            ),
+            'validUntil': (
+                defaults['valid_until'].isoformat() if defaults['valid_until'] else ''
+            ),
+            'noMass': defaults['no_mass'],
+        })
+    return candidates
+
+
+def _mass_schedule_signature(records: list) -> tuple:
+    return tuple(sorted(
+        (
+            candidate['id'],
+            candidate['time'],
+            candidate['durationMinutes'],
+            tuple(sorted(candidate['weekdays'])),
+            candidate['location'].casefold().strip(),
+            candidate['validFrom'],
+            candidate['validUntil'],
+            candidate['noMass'],
+        )
+        for candidate in _mass_schedule_candidates(records)
+    ))
+
+
+def _validate_mass_schedule_collection(records: list) -> None:
+    candidates = _mass_schedule_candidates(records)
+    hard_conflicts = []
+    for candidate in candidates:
+        conflicts = recurring_mass_conflicts(candidate, candidates)
+        conflicts.extend(reservation_conflicts_for_recurring_mass(candidate))
+        hard_conflicts.extend(
+            conflict for conflict in conflicts if conflict['level'] == 'hard'
+        )
+    if hard_conflicts:
+        raise ValidationError({
+            'massSchedule': (
+                'Raspored misa sadrži preklapanje zauzete lokacije.'
+            ),
+        })
+
+
 @with_tenant_schema
 def _save_liturgical_collections(parish: Parish, parish_data: dict) -> None:
+    proposed_mass_schedule = list(parish_data.get('massSchedule') or [])
+    current_mass_schedule = [
+        mass_schedule_slot_as_legacy_record(slot)
+        for slot in MassScheduleSlot.objects.all()
+    ]
+    if _mass_schedule_signature(proposed_mass_schedule) != _mass_schedule_signature(
+        current_mass_schedule
+    ):
+        _validate_mass_schedule_collection(proposed_mass_schedule)
     for key, (model, defaults_fn, skip_fn) in _LITURGICAL_SAVERS.items():
         _replace_uuid_model_collection(
             model,
@@ -522,17 +716,46 @@ def _save_visits(
         payload.setdefault('id', public_identifier)
         keep_visits.add(public_identifier)
         family_public_identifier = str(payload.get('familyId') or '')
-        PastoralVisit.objects.update_or_create(
+        existing_visit = PastoralVisit.objects.filter(
             parish=parish,
             public_identifier=public_identifier,
-            defaults=visit_field_defaults_from_legacy(
-                payload,
-                household=household_by_public_id.get(family_public_identifier),
-            ),
+        ).first()
+        defaults = visit_field_defaults_from_legacy(
+            payload,
+            household=household_by_public_id.get(family_public_identifier),
         )
-    PastoralVisit.objects.filter(parish=parish).exclude(
+        scheduling_changed = _scheduling_values_changed(existing_visit, defaults)
+        visit, _created = PastoralVisit.objects.update_or_create(
+            parish=parish,
+            public_identifier=public_identifier,
+            defaults=defaults,
+        )
+        if scheduling_changed:
+            if visit.scheduled_on is None:
+                release_resources(
+                    source_model='zupa_vjernici.pastoralvisit',
+                    source_id=public_identifier,
+                )
+            else:
+                reserve_pastoral_visit(
+                    visit_id=public_identifier,
+                    title=visit.person_name,
+                    scheduled_on=visit.scheduled_on,
+                    scheduled_time=visit.scheduled_time,
+                    duration_minutes=visit.duration_minutes,
+                    address=visit.address,
+                    priest=visit.priest,
+                    confirm_warnings=True,
+                )
+    removed_visits = PastoralVisit.objects.filter(parish=parish).exclude(
         public_identifier__in=keep_visits,
-    ).delete()
+    )
+    for public_identifier in removed_visits.values_list('public_identifier', flat=True):
+        release_resources(
+            source_model='zupa_vjernici.pastoralvisit',
+            source_id=public_identifier,
+        )
+    removed_visits.delete()
 
 
 def _save_office_collections(parish: Parish, parish_data: dict) -> None:

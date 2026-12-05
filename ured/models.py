@@ -35,8 +35,12 @@ class ParishCalendarEvent(FCTA):
     public_identifier = models.CharField(max_length=64, db_index=True)
     title = models.CharField(max_length=255, blank=True)
     event_date = models.DateField(null=True, blank=True)
+    event_time = models.TimeField(null=True, blank=True)
+    end_time = models.TimeField(null=True, blank=True)
     place = models.CharField(max_length=160, blank=True)
     event_type = models.CharField(max_length=80, blank=True)
+    owner = models.CharField(max_length=160, blank=True)
+    notes = models.TextField(blank=True)
     payload = models.JSONField(default=dict, blank=True)
 
     class Meta:
@@ -52,12 +56,11 @@ class PublicSubmission(FCTA):
         FUNERAL = 'funeral', 'Sprovod'
 
     class Status(models.TextChoices):
-        SUBMITTED = 'submitted', 'Poslano'
-        UNDER_REVIEW = 'under_review', 'U obradi'
-        APPROVED = 'approved', 'Odobreno'
-        CONVERTED = 'converted', 'Prevedeno'
-        REJECTED = 'rejected', 'Odbijeno'
-        CANCELLED = 'cancelled', 'Otkazano'
+        SUBMITTED = 'nova', 'Nova'
+        UNDER_REVIEW = 'u_obradi', 'U obradi'
+        CONVERTED = 'preuzeto', 'Uvezena u evidenciju'
+        DUPLICATE = 'duplikat', 'Duplikat'
+        ARCHIVED = 'arhivirano', 'Arhivirana'
 
     parish = models.ForeignKey(
         'pastoral.Parish',
@@ -66,7 +69,12 @@ class PublicSubmission(FCTA):
     )
     public_identifier = models.CharField(max_length=64, db_index=True)
     form_type = models.CharField(max_length=80, blank=True)
-    status = models.CharField(max_length=40, blank=True)
+    status = models.CharField(
+        max_length=40,
+        choices=Status.choices,
+        default=Status.SUBMITTED,
+        db_index=True,
+    )
     person_name = models.CharField(max_length=160, blank=True)
     phone = models.CharField(max_length=64, blank=True)
     email = models.CharField(max_length=160, blank=True)
@@ -75,6 +83,10 @@ class PublicSubmission(FCTA):
     form_data = models.JSONField(default=dict, blank=True)
     extra = models.JSONField(default=dict, blank=True)
     payload = models.JSONField(default=dict, blank=True)
+    notification_task_id = models.CharField(max_length=100, blank=True, db_index=True)
+    notification_attempts = models.PositiveIntegerField(default=0)
+    notification_started_at = models.DateTimeField(null=True, blank=True)
+    notification_sent_at = models.DateTimeField(null=True, blank=True)
     converted_person = models.ForeignKey(
         'zupa_vjernici.Person',
         on_delete=models.SET_NULL,

@@ -244,7 +244,9 @@
           const badge =
             issue.status === "izdan"
               ? '<span class="badge badge-done">Izdan</span>'
-              : '<span class="badge">Nacrt</span>';
+              : issue.status === "povucen"
+                ? '<span class="badge badge-pending">Povučen</span>'
+                : '<span class="badge">Nacrt</span>';
           statusEl.innerHTML = `${badge}<span class="card-sub">${esc(issue.title || "")}</span>`;
         } else {
           statusEl.innerHTML =
@@ -322,10 +324,30 @@
         },
       });
       if (res?.item?.id) editingId = res.item.id;
+      if (res?.item) {
+        const allowed = new Set((res.item.allowedActions || []).map((item) => item.action));
+        $("#listic-save-draft", root)?.classList.toggle(
+          "hidden",
+          res.item.status !== "nacrt" && !allowed.has("reopen"),
+        );
+        $("#listic-save-issue", root)?.classList.toggle(
+          "hidden",
+          !allowed.has("publish"),
+        );
+        $("#listic-withdraw-issue", root)?.classList.toggle(
+          "hidden",
+          !allowed.has("withdraw"),
+        );
+      }
       root.dataset.editingId = editingId || "";
       refreshWeekHero();
       if (global.showToast) {
-        global.showToast(status === "izdan" ? "Listić označen kao izdan" : "Nacrt spremljen");
+        const statusMessage = status === "izdan"
+          ? "Listić označen kao izdan"
+          : status === "povucen"
+            ? "Izdanje je povučeno"
+            : "Nacrt spremljen";
+        global.showToast(statusMessage);
       }
       paintEditors(schedulePreview);
     }
@@ -396,6 +418,7 @@
 
     $("#listic-save-draft", root)?.addEventListener("click", () => saveIssue("nacrt"));
     $("#listic-save-issue", root)?.addEventListener("click", () => saveIssue("izdan"));
+    $("#listic-withdraw-issue", root)?.addEventListener("click", () => saveIssue("povucen"));
 
     $("#listic-cancel-edit", root)?.addEventListener("click", () => {
       editingId = null;

@@ -10,6 +10,11 @@ from django.template.loader import render_to_string
 
 from pastoral.services.dates import fmt_hr_short as fmt_short
 from pastoral.services.dates import week_end_from, week_start_from
+from liturgija.services.html_sanitization import (
+    sanitize_listic_document_html,
+    sanitize_listic_fragment_html,
+    sanitize_listic_layout,
+)
 from liturgija.services.mass_schedule import format_mass_schedule_html as format_mass_schedule
 from liturgija.config.zupni_listic_config_data import ZUPNI_LISTIC_CONFIG
 
@@ -86,13 +91,13 @@ def format_nakane_html(data: dict, week_start: str) -> str:
 
 
 def format_announcements(data: dict, body_html: str = '') -> str:
-    """Tijelo obavijesti: plain → HTML, ili ostavi postojeći HTML."""
+    """Tijelo obavijesti: plain → HTML, a postojeći HTML sanitiziraj."""
     if not body_html.strip():
         return ''
     return (
         plain_text_to_html(body_html)
         if '<' not in body_html
-        else body_html
+        else sanitize_listic_fragment_html(body_html)
     )
 
 
@@ -128,7 +133,7 @@ def render_block_html(block: dict, data: dict, settings: dict, week_start: str) 
     end = week_end_from(start)
     btype = block.get('type') or ''
     title = block.get('title') or ''
-    body_html = block.get('body') or ''
+    body_html = sanitize_listic_fragment_html(block.get('body') or '')
 
     if btype == 'header':
         return render_to_string('liturgija/listic/header.html', {
@@ -179,17 +184,26 @@ def render_block_html(block: dict, data: dict, settings: dict, week_start: str) 
 
 def render_layout_to_html(layout: dict, data: dict, settings: dict, week_start: str) -> str:
     """Spoji uključene blokove u cijeli HTML dokument listića."""
-    blocks = [b for b in (layout or {}).get('blocks') or [] if b.get('enabled', True)]
+    sanitized_layout = sanitize_listic_layout(layout)
+    blocks = [
+        block
+        for block in sanitized_layout.get('blocks') or []
+        if isinstance(block, dict) and block.get('enabled', True)
+    ]
     inner = '\n'.join(
         render_block_html(b, data, settings, week_start)
         for b in blocks
     )
-    return render_to_string('liturgija/listic/document.html', {'inner_html': inner})
+    rendered = render_to_string(
+        'liturgija/listic/document.html',
+        {'inner_html': inner},
+    )
+    return sanitize_listic_document_html(rendered)
 
 
 def sync_auto_blocks(layout: dict, data: dict, settings: dict, week_start: str) -> dict:
     """Ako footer nema tijelo, uzmi default iz konfiguracije."""
-    layout = _strip_legacy_listic_defaults(copy.deepcopy(layout))
+    layout = _strip_legacy_listic_defaults(sanitize_listic_layout(layout))
     cfg = load_config()
     for block in layout.get('blocks') or []:
         if block.get('type') == 'footer' and block.get('id') == 'blk_ft' and not block.get('body'):
@@ -270,6 +284,11 @@ def zupni_listic_page_context(data: dict, settings: dict, request) -> dict:
     week_start = week_start_from(request.GET.get('week') or None)
     issues = sorted_issues(data)
     current_issue = issue_for_week(issues, week_start)
+    if current_issue is not None:
+        current_issue['allowedActionNames'] = [
+            action['action']
+            for action in current_issue.get('allowedActions', [])
+        ]
     edit_layout = sync_auto_blocks(
         (current_issue or {}).get('layoutSnapshot') or layout,
         data,
@@ -307,7 +326,9 @@ def prepare_issue(data: dict, settings: dict, issue: dict) -> dict:
     issue = dict(issue)
     ws = issue.get('weekStart') or week_start_from()
     we = issue.get('weekEnd') or week_end_from(ws)
-    layout = issue.get('layoutSnapshot') or get_layout(data)
+    layout = sanitize_listic_layout(
+        issue.get('layoutSnapshot') or get_layout(data)
+    )
     issue['layoutSnapshot'] = copy.deepcopy(layout)
     if not issue.get('title'):
         issue['title'] = f'Listić {fmt_short(ws)} – {fmt_short(we)}'

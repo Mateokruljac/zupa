@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+import uuid
 
 from django.contrib import messages
 
+from core.scheduling import SchedulingConflict, release_resources
 from pastoral.services.api_action_handlers.shared import normalize_parish_data
+from pastoral.services.resource_availability import reserve_pastoral_visit
 from zupa_vjernici.api_actions import (
     create_family,
     delete_street,
@@ -318,21 +321,52 @@ def _upsert_visit_action(
     cleaned_data = visit_form.cleaned_data
     visit_payload = {
         'scheduled': cleaned_data['scheduled'].isoformat(),
+        'scheduledTime': (
+            cleaned_data['scheduled_time'].strftime('%H:%M')
+            if cleaned_data.get('scheduled_time') else ''
+        ),
+        'durationMinutes': cleaned_data.get('duration_minutes') or 60,
         'person': cleaned_data['person'],
         'type': cleaned_data['visit_type'],
         'address': cleaned_data.get('address') or '',
+        'priest': cleaned_data.get('priest') or '',
         'familyId': cleaned_data.get('family_id') or '',
         'report': cleaned_data.get('report') or '',
     }
-    visit_id = request.POST.get('visit_id')
+    visit_id = request.POST.get('visit_id') or f"v_{uuid.uuid4().hex[:8]}"
+    try:
+        conflicts = reserve_pastoral_visit(
+            visit_id=visit_id,
+            title=cleaned_data['person'],
+            scheduled_on=cleaned_data['scheduled'],
+            scheduled_time=cleaned_data.get('scheduled_time'),
+            duration_minutes=cleaned_data.get('duration_minutes') or 60,
+            address=cleaned_data.get('address') or '',
+            priest=cleaned_data.get('priest') or '',
+            actor=request.user,
+            confirm_warnings=cleaned_data.get('confirm_conflicts', False),
+        )
+    except SchedulingConflict as error:
+        if error.confirmation_required:
+            messages.warning(
+                request,
+                'Svećenik ima drugi termin. Označite potvrdu preklopa i spremite ponovno.',
+            )
+        else:
+            messages.error(request, 'Svećenik nije dostupan u odabranom terminu.')
+        return
     operation_result = upsert_visit(
         parish_data,
-        {'id': visit_id, 'fields': visit_payload}
-        if visit_id
-        else visit_payload,
+        {
+            'id': visit_id,
+            'fields': visit_payload,
+            'create': not bool(request.POST.get('visit_id')),
+        },
     )
     if operation_result.get('ok'):
         parish_data_service.save(parish_data)
+        if conflicts:
+            messages.info(request, 'Posjet je spremljen uz evidentirani dopušteni preklop.')
         messages.success(request, 'Posjet spremljen.')
     else:
         messages.error(request, 'Posjet nije spremljen.')
@@ -355,9 +389,14 @@ def _delete_visit_action(
     parish_data: dict,
     parish_data_service: ParishDataService,
 ) -> None:
+    visit_id = request.POST.get('visit_id', '')
+    release_resources(
+        source_model='zupa_vjernici.pastoralvisit',
+        source_id=visit_id,
+    )
     operation_result = delete_visit(
         parish_data,
-        {'id': request.POST.get('visit_id', '')},
+        {'id': visit_id},
     )
     if operation_result.get('ok'):
         parish_data_service.save(parish_data)

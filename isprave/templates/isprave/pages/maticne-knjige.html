@@ -169,6 +169,19 @@
       {% endfor %}
     </div>
     {% endif %}
+    {% if selected_registry_book_view.type != 'ostalo' and registry_record_form.schema_fields %}
+    <fieldset class="registry-book-form__grid">
+      <legend>Dodatna polja predloška v{{ template_form_definition.versionNumber }}</legend>
+      {% for field in registry_record_form.schema_fields %}
+      <div class="registry-book-form__field{% if field.field.widget.input_type == 'textarea' %} registry-book-form__field--wide{% endif %}">
+        {{ field.label_tag }}
+        {{ field }}
+        {% if field.help_text %}<small class="form-help">{{ field.help_text }}</small>{% endif %}
+        {{ field.errors }}
+      </div>
+      {% endfor %}
+    </fieldset>
+    {% endif %}
     <footer class="registry-book-form__actions">
       {% if selected_registry_book_view.type == 'krštenja' or selected_registry_book_view.type == 'vjenčanja' or selected_registry_book_view.type == 'umrli' %}
       <button type="button" class="btn btn-ghost" onclick="this.closest('dialog').close()">Odustani</button>
@@ -247,6 +260,31 @@
         </div>
         {% endfor %}
       </div>
+      {% endif %}
+      {% if selected_registry_book_view.type != 'ostalo' and registry_record.edit_form.schema_fields %}
+      <fieldset class="registry-book-form__grid">
+        <legend>Dodatna polja predloška v{{ registry_record.template_form_definition.versionNumber }}</legend>
+        {% for field in registry_record.edit_form.schema_fields %}
+        <div class="registry-book-form__field">
+          {{ field.label_tag }}
+          {{ field }}
+          {% if field.help_text %}<small class="form-help">{{ field.help_text }}</small>{% endif %}
+          {{ field.errors }}
+        </div>
+        {% endfor %}
+      </fieldset>
+      {% elif selected_registry_book_view.type == 'ostalo' and registry_record.schema_fields %}
+      <fieldset class="registry-book-form__grid">
+        <legend>Dodatna polja predloška v{{ registry_record.template_form_definition.versionNumber }}</legend>
+        {% for field in registry_record.schema_fields %}
+        <div class="registry-book-form__field">
+          {{ field.label_tag }}
+          {{ field }}
+          {% if field.help_text %}<small class="form-help">{{ field.help_text }}</small>{% endif %}
+          {{ field.errors }}
+        </div>
+        {% endfor %}
+      </fieldset>
       {% endif %}
       <footer class="registry-book-form__actions">
         <button type="button" class="btn btn-ghost" onclick="this.closest('dialog').close()">Odustani</button>

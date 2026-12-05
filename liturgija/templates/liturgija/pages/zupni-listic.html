@@ -20,6 +20,8 @@
           {% if listic_current_issue %}
             {% if listic_current_issue.status == 'izdan' %}
             <span class="badge badge-done">Izdan</span>
+            {% elif listic_current_issue.status == 'povucen' %}
+            <span class="badge badge-pending">Povučen</span>
             {% else %}
             <span class="badge">Nacrt</span>
             {% endif %}
@@ -89,8 +91,9 @@
         </details>
 
         <div class="listic-actions">
-          <button type="button" class="btn btn-primary" id="listic-save-draft">Spremi nacrt</button>
-          <button type="button" class="btn btn-secondary" id="listic-save-issue">Označi izdano</button>
+          <button type="button" class="btn btn-primary{% if listic_current_issue and listic_current_issue.status != 'nacrt' and 'reopen' not in listic_current_issue.allowedActionNames %} hidden{% endif %}" id="listic-save-draft">Spremi nacrt</button>
+          <button type="button" class="btn btn-secondary{% if listic_current_issue and 'publish' not in listic_current_issue.allowedActionNames %} hidden{% endif %}" id="listic-save-issue">Označi izdano</button>
+          <button type="button" class="btn btn-ghost{% if 'withdraw' not in listic_current_issue.allowedActionNames %} hidden{% endif %}" id="listic-withdraw-issue">Povuci izdanje</button>
           <button type="button" class="btn btn-ghost" id="listic-print-btn">Ispis / PDF</button>
           <button type="button" class="btn btn-ghost hidden" id="listic-cancel-edit">Novo izdanje</button>
         </div>

@@ -1,8 +1,8 @@
 import json
-import re
 from urllib.parse import urlencode
 
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ValidationError
 from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -19,7 +19,6 @@ from ured.page_forms import attach_ured_forms
 from zupa_vjernici.page_forms import attach_parish_community_forms
 from .page_handlers import build_page_context
 from .services.data import ParishDataService
-from .services.admin_interface_theme import synchronize_admin_interface_theme
 from django_multitenant.schema import with_tenant_schema
 
 from .view_modules.authentication import (  # noqa: F401
@@ -44,12 +43,6 @@ ADMIN_PAGES = {
     'pogrebi', 'pomazanje', 'posjete', 'postavke', 'potvrde', 'prva-pricest', 'racuni',
      'ulice', 'vijeca', 'vjencanja', 'zupni-listic', 'podsjetnici',
 }
-
-THEME_COLOR_PATTERN = re.compile(r'^#[0-9a-fA-F]{6}$')
-THEME_PRESET_PATTERN = re.compile(r'^[a-z0-9-]{1,40}$')
-THEME_COLOR_KEYS = frozenset({
-    'primaryColor', 'accentColor', 'bgColor', 'bgPatternColor',
-})
 
 REMOVED_PAGE_REDIRECTS = {
     'zadaci': 'kalendar',
@@ -261,38 +254,11 @@ def save_theme_view(request):
     if not isinstance(payload, dict):
         return JsonResponse({'ok': False, 'error': 'invalid_payload'}, status=400)
 
-    invalid_colors = [
-        key for key in THEME_COLOR_KEYS
-        if key in payload and not THEME_COLOR_PATTERN.fullmatch(str(payload[key]))
-    ]
-    if invalid_colors:
-        return JsonResponse({'ok': False, 'error': 'invalid_theme'}, status=400)
-    if (
-        'colorScheme' in payload
-        and payload['colorScheme'] not in {'light', 'dark'}
-    ):
-        return JsonResponse({'ok': False, 'error': 'invalid_theme'}, status=400)
-    if (
-        'themePresetId' in payload
-        and not THEME_PRESET_PATTERN.fullmatch(str(payload['themePresetId']))
-    ):
-        return JsonResponse({'ok': False, 'error': 'invalid_theme'}, status=400)
-    if 'customTheme' in payload and not isinstance(payload['customTheme'], bool):
-        return JsonResponse({'ok': False, 'error': 'invalid_theme'}, status=400)
-
     parish_data_service = ParishDataService.for_request(request)
-    parish_settings = parish_data_service.load_settings()
-    for key in (
-        'primaryColor', 'accentColor', 'bgColor', 'bgPatternColor',
-        'themePresetId', 'customTheme', 'colorScheme',
-    ):
-        if key in payload:
-            parish_settings[key] = payload[key]
-    parish_data_service.save_settings(parish_settings)
-    synchronize_admin_interface_theme(
-        parish_settings.get('primaryColor'),
-        parish_settings.get('accentColor'),
-    )
+    try:
+        parish_data_service.update_appearance_settings(payload)
+    except ValidationError:
+        return JsonResponse({'ok': False, 'error': 'invalid_theme'}, status=400)
     return JsonResponse({'ok': True})
 
 

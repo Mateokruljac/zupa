@@ -14,6 +14,7 @@ from core.utils import (
     _decimal_amount as decimal_amount,
     _iso_or_empty as iso_or_empty,
     _parse_iso_date as parse_iso_date,
+    _parse_iso_time as parse_iso_time,
 )
 from sakramenti.models import EventParticipant, SacramentalEvent
 from sakramenti.services.family_card_sacraments import (
@@ -625,6 +626,8 @@ def visit_as_legacy_record(visit: PastoralVisit) -> dict:
     return {
         'id': visit.public_identifier,
         'scheduled': iso_or_empty(visit.scheduled_on),
+        'scheduledTime': visit.scheduled_time.strftime('%H:%M') if visit.scheduled_time else '',
+        'durationMinutes': visit.duration_minutes,
         'type': visit.visit_type or '',
         'person': visit.person_name or '',
         'familyId': visit.family_public_identifier or '',
@@ -641,6 +644,8 @@ def visit_field_defaults_from_legacy(record: dict, household=None) -> dict:
         'household': household,
         'family_public_identifier': str(record.get('familyId') or ''),
         'scheduled_on': parse_iso_date(record.get('scheduled')),
+        'scheduled_time': parse_iso_time(record.get('scheduledTime')),
+        'duration_minutes': max(1, int(record.get('durationMinutes') or 60)),
         'is_done': bool(record.get('done')),
         'visit_type': str(record.get('type') or ''),
         'person_name': str(record.get('person') or ''),

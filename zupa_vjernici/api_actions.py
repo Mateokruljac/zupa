@@ -38,6 +38,10 @@ def upsert_visit(data: dict, action_payload: dict) -> dict:
             None,
         )
         if not visit_record:
+            if action_payload.get('create'):
+                item = {'id': visit_id, 'done': False, **payload}
+                data.setdefault('visits', []).append(item)
+                return {'ok': True, 'item': item}
             return {'ok': False, 'error': 'not_found'}
         visit_record.update(payload)
         if visit_record.get('done') and visit_record.get('familyId'):

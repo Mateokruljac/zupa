@@ -4,8 +4,8 @@
   <td>{{ issue.weekStart|hr_date }} – {{ issue.weekEnd|hr_date }}</td>
   <td><strong>{{ issue.title }}</strong></td>
   <td>
-    <span class="badge {% if issue.status == 'nacrt' %}badge-pending{% else %}badge-done{% endif %}">
-      {% if issue.status == 'nacrt' %}nacrt{% else %}izdan{% endif %}
+    <span class="badge {% if issue.status == 'izdan' %}badge-done{% else %}badge-pending{% endif %}">
+      {% if issue.status == 'nacrt' %}nacrt{% elif issue.status == 'povucen' %}povučen{% else %}izdan{% endif %}
     </span>
   </td>
   <td>{{ issue.createdAt|hr_datetime }}</td>

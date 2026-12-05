@@ -5,7 +5,17 @@ from unittest.mock import patch
 
 from pastoral.decorators import pastoral_login_required
 from pastoral.domain_page_views import domain_page_view
-from pastoral.services.permissions import can_access_page, role_permissions
+from pastoral.admin import ParishAdminForm
+from pastoral.models import Parish
+from pastoral.services.permissions import (
+    NAV_PAGES,
+    can_access_page,
+    filter_nav,
+    group_nav_sections,
+    role_permissions,
+    settings_with_sidebar_visibility,
+    sidebar_visibility_from_settings,
+)
 
 
 class PagePermissionDecoratorTests(TestCase):
@@ -73,3 +83,61 @@ class PermissionFallbackTests(TestCase):
 
     def test_unknown_page_is_denied(self):
         self.assertFalse(can_access_page('nepoznata-stranica', 'zupnik'))
+
+
+class SidebarVisibilityTests(TestCase):
+    def test_missing_configuration_keeps_every_sidebar_item_visible(self):
+        visibility = sidebar_visibility_from_settings({})
+
+        self.assertEqual(set(visibility), NAV_PAGES)
+        self.assertTrue(all(visibility.values()))
+
+    def test_individual_items_and_empty_sections_are_hidden(self):
+        settings = settings_with_sidebar_visibility(
+            {},
+            {'dashboard', 'krsenja', 'prva-pricest'},
+        )
+
+        navigation = filter_nav(
+            'zupnik',
+            'dashboard',
+            sidebar_visibility_from_settings(settings),
+        )
+        sections = group_nav_sections(navigation)
+
+        self.assertEqual(
+            [section['label'] for section in sections],
+            ['Pregled', 'Sakramenti'],
+        )
+        self.assertEqual(
+            [link['page'] for section in sections for link in section['links']],
+            ['dashboard', 'krsenja', 'prva-pricest'],
+        )
+
+    def test_admin_form_presents_checkboxes_without_exposing_json(self):
+        parish = Parish(settings=settings_with_sidebar_visibility(
+            {'name': 'Testna župa'},
+            {'dashboard', 'krsenja'},
+        ))
+
+        form = ParishAdminForm(instance=parish)
+
+        self.assertEqual(
+            set(form.initial['sidebar_items']),
+            {'dashboard', 'krsenja'},
+        )
+        self.assertEqual(
+            form.fields['sidebar_items'].widget.__class__.__name__,
+            'CheckboxSelectMultiple',
+        )
+
+    def test_settings_update_preserves_unrelated_values(self):
+        updated = settings_with_sidebar_visibility(
+            {'name': 'Testna župa', 'legacyKey': 'sačuvaj'},
+            {'dashboard'},
+        )
+
+        self.assertEqual(updated['name'], 'Testna župa')
+        self.assertEqual(updated['legacyKey'], 'sačuvaj')
+        self.assertTrue(updated['sidebarVisibility']['dashboard'])
+        self.assertFalse(updated['sidebarVisibility']['krsenja'])

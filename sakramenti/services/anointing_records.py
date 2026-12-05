@@ -6,6 +6,8 @@ from datetime import date, time
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
+from core.workflows import perform_transition
+from pastoral.services.resource_availability import reserve_sacramental_event
 from sakramenti.models import (
     AnointingDetails,
     EventParticipant,
@@ -76,6 +78,7 @@ def relational_anointings_as_dictionaries(parish: Parish) -> list[dict]:
             'location': anointing_details.location,
             'scheduled': _date_as_text(anointing_event.event_date),
             'scheduledTime': _time_as_text(anointing_details.scheduled_time),
+            'durationMinutes': anointing_event.duration_minutes,
             'priest': anointing_event.minister_name,
             'contact': anointing_details.contact,
             'notes': anointing_details.notes,
@@ -136,6 +139,12 @@ def _synchronize_anointing(
     anointing_event.event_date = _parse_optional_date(
         anointing_record.get('scheduled')
     )
+    anointing_event.event_time = _parse_optional_time(
+        anointing_record.get('scheduledTime')
+    )
+    anointing_event.duration_minutes = max(
+        1, int(anointing_record.get('durationMinutes') or 60)
+    )
     anointing_event.place_name = address
     anointing_event.minister_name = str(
         anointing_record.get('priest') or ''
@@ -143,7 +152,11 @@ def _synchronize_anointing(
     anointing_event.liturgical_tradition = parish.default_liturgical_tradition
     anointing_event.canonical_tradition = parish.canonical_tradition_for_events()
     if anointing_event.status == SacramentalEvent.Status.CANCELLED:
-        anointing_event.status = SacramentalEvent.Status.DRAFT
+        perform_transition(
+            anointing_event,
+            'reopen',
+            metadata={'source': 'anointing_reconciliation'},
+        )
     anointing_event.save()
 
     _synchronize_recipient(parish, anointing_event, recipient_name)
@@ -163,6 +176,7 @@ def _synchronize_anointing(
             'completed': bool(anointing_record.get('done', False)),
         },
     )
+    reserve_sacramental_event(anointing_event, confirm_warnings=True)
     return anointing_event
 
 
@@ -179,9 +193,20 @@ def reconcile_anointing_records(parish: Parish, anointing_records: list[dict]) -
         anointing_event = _synchronize_anointing(parish, anointing_record)
         retained_event_ids.append(anointing_event.id)
 
-    SacramentalEvent.objects.filter(
+    removed_events = SacramentalEvent.objects.filter(
         parish=parish,
         event_type=SacramentalEvent.EventType.ANOINTING,
-    ).exclude(id__in=retained_event_ids).update(
+    ).exclude(id__in=retained_event_ids)
+    for removed_event in removed_events.exclude(
         status=SacramentalEvent.Status.CANCELLED
-    )
+    ):
+        if removed_event.status in {
+            SacramentalEvent.Status.DRAFT,
+            SacramentalEvent.Status.CONFIRMED,
+            SacramentalEvent.Status.LEGACY_IMPORTED,
+        }:
+            perform_transition(
+                removed_event,
+                'cancel',
+                metadata={'source': 'anointing_reconciliation'},
+            )

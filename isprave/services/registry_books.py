@@ -73,6 +73,8 @@ def _baptism_records(parish_data: dict) -> list[dict]:
             'person': baptism.get('childName', ''),
             'related_people': baptism.get('parents', ''),
             'status': baptism.get('status', ''),
+            'template_values': dict(baptism.get('_templateValues') or {}),
+            'template_version_id': baptism.get('templateVersionId') or '',
             'edit_form': BaptismRegistryForm(
                 initial=baptism_registry_initial(baptism),
                 selected_year=baptism_year or 1900,
@@ -134,6 +136,8 @@ def _wedding_records(parish_data: dict) -> list[dict]:
             'person': wedding.get('couple', ''),
             'related_people': wedding.get('witnesses', ''),
             'status': wedding.get('status', ''),
+            'template_values': dict(wedding.get('_templateValues') or {}),
+            'template_version_id': wedding.get('templateVersionId') or '',
             'edit_form': MarriageRegistryForm(
                 initial=marriage_registry_initial(wedding),
                 selected_year=_year_from_date(wedding_date) or 1900,
@@ -179,6 +183,8 @@ def _funeral_records(parish_data: dict) -> list[dict]:
             'person': funeral.get('deceased', ''),
             'related_people': funeral.get('cemetery', ''),
             'status': funeral.get('status', ''),
+            'template_values': dict(funeral.get('_templateValues') or {}),
+            'template_version_id': funeral.get('templateVersionId') or '',
             'edit_form': FuneralRegistryForm(
                 initial=funeral_registry_initial(funeral),
                 selected_year=record_year or 1900,
@@ -238,6 +244,8 @@ def _generic_registry_records(
             'person': registry_entry.get('subjectName', ''),
             'related_people': registry_entry.get('place', ''),
             'status': registry_entry.get('status', ''),
+            'template_values': dict(registry_entry.get('_templateValues') or {}),
+            'template_version_id': registry_entry.get('templateVersionId') or '',
             'edit_fields': [
                 _edit_field('subject_name', 'Naziv zapisa / osoba', registry_entry.get('subjectName')),
                 _edit_field('record_date', 'Datum zapisa', record_date, field_type='date'),

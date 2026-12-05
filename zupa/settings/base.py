@@ -60,7 +60,10 @@ AUTHENTICATION_BACKENDS = (
     'django.contrib.auth.backends.ModelBackend',
 )
 
+CSRF_FAILURE_VIEW = 'zupa.error_views.csrf_failure'
+
 MIDDLEWARE = [
+    'zupa.middleware.health_checks.HealthCheckMiddleware',
     'django_tenants.middleware.main.TenantMainMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',

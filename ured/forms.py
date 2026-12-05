@@ -87,6 +87,7 @@ class EventForm(forms.Form):
     title = forms.CharField(label='Događaj / termin', max_length=200, widget=forms.TextInput(attrs=_WIDGET))
     event_date = forms.DateField(label='Datum', widget=forms.DateInput(attrs={'type': 'date', **_WIDGET}))
     event_time = forms.TimeField(label='Vrijeme', required=False, widget=forms.TimeInput(attrs={'type': 'time', **_WIDGET}))
+    end_time = forms.TimeField(label='Završetak', required=False, widget=forms.TimeInput(attrs={'type': 'time', **_WIDGET}))
     place = forms.CharField(label='Prostor / lokacija', max_length=120, required=False, widget=forms.TextInput(attrs=_WIDGET))
     event_type = forms.ChoiceField(
         label='Vrsta',
@@ -98,6 +99,20 @@ class EventForm(forms.Form):
     )
     owner = forms.CharField(label='Odgovorna osoba', max_length=100, widget=forms.TextInput(attrs=_WIDGET))
     notes = forms.CharField(label='Priprema / napomena', required=False, widget=forms.Textarea(attrs={'rows': 2, **_WIDGET}))
+    confirm_conflicts = forms.BooleanField(
+        label='Svjestan/na sam upozorenja o preklopu i želim spremiti termin',
+        required=False,
+    )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        start = cleaned_data.get('event_time')
+        end = cleaned_data.get('end_time')
+        if end and not start:
+            self.add_error('event_time', 'Početak je obvezan kada je unesen završetak.')
+        if start and end and end <= start:
+            self.add_error('end_time', 'Završetak mora biti nakon početka.')
+        return cleaned_data
 
 
 COUNCIL_TYPE_CHOICES = (

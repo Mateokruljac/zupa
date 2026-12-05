@@ -9,7 +9,7 @@ import logging
 from datetime import date
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import connection, transaction
 
 from liturgija.models import LiturgicalCalendarEntry
 from liturgija.services.liturgical_day_catalog import localize_celebration
@@ -292,6 +292,16 @@ def _insert_calendar_entries(
         return 0, skipped_count
 
     with transaction.atomic():
+        lock_key = (
+            'liturgical-import:'
+            f'{getattr(connection, "schema_name", "")}:'
+            f'{provider}:{date_from.isoformat()}:{date_to.isoformat()}'
+        )
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'SELECT pg_advisory_xact_lock(hashtext(%s))',
+                [lock_key],
+            )
         existing_identities = set(
             LiturgicalCalendarEntry.objects.filter(
                 provider=provider,

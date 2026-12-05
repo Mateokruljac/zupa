@@ -8,6 +8,8 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Prefetch
 
+from core.scheduling import release_resources
+from pastoral.services.resource_availability import reserve_formation_ceremony
 from sakramenti.models import FormationCandidate, FormationProgramYear
 from pastoral.models import Parish
 from django_multitenant.schema import with_tenant_schema
@@ -233,6 +235,7 @@ def reconcile_formation_programs(parish: Parish, parish_data: dict) -> None:
                     ),
                 },
             )
+            reserve_formation_ceremony(program_year)
             retained_program_year_ids.append(program_year.id)
 
             retained_candidate_ids = []
@@ -244,5 +247,10 @@ def reconcile_formation_programs(parish: Parish, parish_data: dict) -> None:
     removed_program_years = FormationProgramYear.objects.filter(parish=parish).exclude(
         id__in=retained_program_year_ids
     )
+    for removed_program_year in removed_program_years:
+        release_resources(
+            source_model='sakramenti.formationprogramyear',
+            source_id=str(removed_program_year.pk),
+        )
     FormationCandidate.objects.filter(program_year__in=removed_program_years).delete()
     removed_program_years.delete()

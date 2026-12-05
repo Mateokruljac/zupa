@@ -369,8 +369,8 @@
             <svg viewBox="0 0 24 24"><path d="M12 3v18M7 9h10"/></svg>
           </span>
           <span class="error-brand__copy">
-            <small>Župni ured</small>
-            <strong>Pastoral</strong>
+            <small>{{ brand_eyebrow }}</small>
+            <strong>{{ brand_name }}</strong>
           </span>
         </div>
         <div class="error-code-wrap">
@@ -380,7 +380,7 @@
       </div>
 
       <div class="error-content">
-        <p class="error-eyebrow">Ne možemo otvoriti traženu stranicu</p>
+        <p class="error-eyebrow">{{ error_eyebrow }}</p>
         <h1 id="error-page-title">{{ page_title }}</h1>
         <p class="error-message">{{ error_message }}</p>
 

@@ -137,6 +137,12 @@ class LiturgicalCalendarEntry(FCTB):
     class Meta:
         db_table = 'pastoral_liturgicalcalendarentry'
         ordering = ['date', '-priority', 'name']
+        constraints = (
+            models.UniqueConstraint(
+                fields=('provider', 'date', 'name'),
+                name='litcal_provider_date_name_uq',
+            ),
+        )
         verbose_name = 'Liturgijski kalendarski zapis'
         verbose_name_plural = 'Liturgijski kalendarski zapisi'
 
@@ -154,6 +160,7 @@ class MassScheduleSlot(SCD1):
 
     day_label = models.CharField(max_length=80, blank=True)
     mass_time = models.CharField(max_length=20, blank=True)
+    duration_minutes = models.PositiveSmallIntegerField(default=60)
     weekdays = models.JSONField(default=list, blank=True)
     location = models.CharField(max_length=160, blank=True)
     notes = models.TextField(blank=True)
@@ -214,6 +221,7 @@ class BulletinIssue(FCTA):
     class Status(models.TextChoices):
         DRAFT = 'nacrt', 'Nacrt'
         PUBLISHED = 'izdan', 'Izdan'
+        WITHDRAWN = 'povucen', 'Povučen'
 
     week_start = models.DateField(
         'Od',
@@ -257,4 +265,21 @@ class BulletinIssue(FCTA):
 
     def __str__(self):
         return self.title or f'Listić {self.week_start}–{self.week_end}'
+
+    def clean(self):
+        super().clean()
+        self._sanitize_html_fields()
+
+    def _sanitize_html_fields(self):
+        from liturgija.services.html_sanitization import (
+            sanitize_listic_document_html,
+            sanitize_listic_layout,
+        )
+
+        self.layout = sanitize_listic_layout(self.layout)
+        self.rendered_html = sanitize_listic_document_html(self.rendered_html)
+
+    def save(self, *args, **kwargs):
+        self._sanitize_html_fields()
+        return super().save(*args, **kwargs)
 

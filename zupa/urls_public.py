@@ -2,28 +2,35 @@
 
 Župna aplikacija ide na domenu tenanta (`ROOT_URLCONF`).
 """
-from django.contrib import admin
-from django.http import HttpResponse
-from django.urls import path
+from django.conf import settings
+from django.shortcuts import redirect
+from django.urls import include, path
 
-admin.site.site_header = 'e-Župa — tenanti'
-admin.site.site_title = 'Tenanti'
-admin.site.index_title = 'Public schema'
+from django_multitenant.admin_sites import control_plane_admin_site
+from zupa import error_views, health
+
+handler400 = 'zupa.error_views.bad_request'
+handler403 = 'zupa.error_views.permission_denied'
+handler404 = 'zupa.error_views.page_not_found'
+handler500 = 'zupa.error_views.server_error'
 
 
 def public_index(request):
-    tenant = getattr(request, 'tenant', None)
-    host = request.get_host()
-    return HttpResponse(
-        'Public schema (control plane).\n'
-        f'Host: {host}\n'
-        f'Tenant: {getattr(tenant, "schema_name", "public")}\n'
-        'Župni ured otvara se na domeni tenanta. Admin tenanata: /admin/\n',
-        content_type='text/plain; charset=utf-8',
-    )
+    return redirect('control_plane_admin:index')
 
 
 urlpatterns = [
+    path('health/live/', health.live, name='health_live'),
     path('', public_index),
-    path('admin/', admin.site.urls),
+    path('admin/', control_plane_admin_site.urls),
 ]
+
+if settings.DEBUG:
+    urlpatterns.append(path('__debug__/', include('debug_toolbar.urls')))
+    urlpatterns.append(
+        path(
+            '__errors__/<int:status_code>/',
+            error_views.error_preview,
+            name='error_preview',
+        )
+    )
