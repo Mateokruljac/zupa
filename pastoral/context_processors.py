@@ -143,7 +143,7 @@ def pastoral_globals(request):
     if parish_data is None:
         parish_data = parish_data_service.load()
     tenant_context = getattr(request, 'tenant_context', None)
-    active_role = tenant_context.role if tenant_context else request.user.role
+    active_role = tenant_context.role if tenant_context else ''
     navigation_items = filter_nav(
         active_role,
         current_page,

@@ -135,14 +135,26 @@
   }
 
   function escapeHtml(str) {
-    return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function safeLogoUrl(value) {
+    try {
+      const url = new URL(String(value || ""), global.location.origin);
+      if (url.origin !== global.location.origin) return "";
+      if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+      return url.href;
+    } catch {
+      return "";
+    }
   }
 
   function renderLogoHtml(large) {
     const s = loadSettings();
     const cls = large ? "tenant-logo tenant-logo-lg" : "tenant-logo";
-    if (s.logoUrl) {
-      return `<img src="${escapeHtml(s.logoUrl)}" alt="" class="${cls} tenant-logo-img" />`;
+    const logoUrl = safeLogoUrl(s.logoUrl);
+    if (logoUrl) {
+      return `<img src="${escapeHtml(logoUrl)}" alt="" class="${cls} tenant-logo-img" />`;
     }
     return `<span class="${cls}" style="color:var(--tenant-primary)"><svg viewBox="0 0 48 48" class="tenant-logo-svg"><rect width="48" height="48" rx="10" fill="currentColor" opacity="0.12"/><path d="M24 10v28M16 20h16" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></span>`;
   }

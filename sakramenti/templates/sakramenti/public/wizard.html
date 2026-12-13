@@ -17,6 +17,7 @@
 
 <form method="post" class="card public-form public-form--wizard" id="public-form" data-public-wizard novalidate>
   {% csrf_token %}
+  {{ form.website }}
 
   {% if form.non_field_errors %}
   <div class="public-flash public-flash--error" role="alert">

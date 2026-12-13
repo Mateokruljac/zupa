@@ -181,10 +181,16 @@ def _document_action_response(
         document_template = get_template(template_id)
         query_parameters = {'tpl': template_id, 'preview': '1'}
         if document_template:
+            preview_fields = {}
             for field_name in document_template.get('fields') or []:
-                field_value = request.POST.get(f'field_{field_name}', '')
-                if field_value:
-                    query_parameters[field_name] = field_value
+                preview_fields[field_name] = request.POST.get(
+                    f'field_{field_name}',
+                    '',
+                )[:2_000]
+            request.session['document_preview'] = {
+                'template_id': template_id,
+                'fields': preview_fields,
+            }
         return redirect(f'{request.path}?{urlencode(query_parameters)}')
     if action == 'print_document':
         return document_print_response(request, parish_data_service)

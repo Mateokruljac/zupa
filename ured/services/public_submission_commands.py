@@ -8,6 +8,7 @@ from django.db import transaction
 from core.business_audit import record_business_event
 from core.workflows import perform_transition, workflow_definition
 from pastoral.models import Parish
+from pastoral.services.tenant_access import tenant_role_for_actor
 from ured.models import PublicSubmission
 from ured.services.office_records import public_submission_field_defaults_from_legacy
 
@@ -30,11 +31,7 @@ def _check_actor(actor) -> None:
         False,
     ):
         raise PermissionDenied('Nemate ovlast za spremanje javne prijave.')
-    if not (
-        getattr(actor, 'is_staff', False)
-        or getattr(actor, 'is_superuser', False)
-        or getattr(actor, 'role', '') in {'zupnik', 'vikar', 'upravitelj'}
-    ):
+    if tenant_role_for_actor(actor) not in {'zupnik', 'vikar', 'upravitelj'}:
         raise PermissionDenied('Nemate ovlast za spremanje javne prijave.')
 
 

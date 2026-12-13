@@ -19,6 +19,7 @@ venv/
 # Frontend dependencies and generated output
 node_modules/
 staticfiles/
+/media/
 *.sqlite3
 *.sqlite3-*
 website_project/website.sqlite3
@@ -30,3 +31,4 @@ liturgija/logs/
 # Operating-system metadata
 .DS_Store
 Thumbs.db
+*$py.class

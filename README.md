@@ -73,12 +73,23 @@ Izvan Dockera Django spaja se na `127.0.0.1:5432`.
 
 ### Prijava (OTP)
 
-1. Unesite e-mail i ulogu te zatražite kod.
-2. U razvojnom načinu server prikazuje generirani šesteroznamenkasti kod.
+1. Unesite unaprijed odobrenu e-mail adresu i zatražite kod.
+2. U razvoju kod otvorite u Mailhogu na http://localhost:8025/.
 3. Unesite kod za ulaz u aplikaciju.
 
-Uloge župnik, vikar i upravitelj imaju različite dozvole definirane u
-`pastoral/services/permissions.py`.
+Prijava je dopuštena samo aktivnom korisniku s aktivnim `ParishMembership`
+zapisom u trenutačnoj tenant schemi. Uloge imaju različite dozvole definirane u
+`pastoral/services/permissions.py`; globalno polje `User.role` nije izvor
+tenant ovlasti.
+
+Za postojeću bazu članstvo se dodaje eksplicitno, po tenantu:
+
+```shell
+python manage.py tenant_command set_tenant_membership \
+  korisnik@example.com zupnik --schema=bdm-slavonski-brod
+```
+
+`seed_pastoral` i `create_tenant_user` automatski stvaraju pripadajuće članstvo.
 
 ## Arhitektura
 
@@ -132,6 +143,8 @@ docker compose exec -T web python manage.py create_tenant_user \
 ```
 
 Mailhog sučelje dostupno je na http://localhost:8025/.
+Web aplikacija je zadano dostupna na http://localhost:8001/; lokalni port može
+se promijeniti varijablom `WEB_PORT`.
 
 ## Provjere
 
@@ -140,6 +153,25 @@ python manage.py check
 python manage.py makemigrations --check --dry-run
 python manage.py test
 ```
+
+`requirements.txt` sadrži izravne ovisnosti, a `requirements.lock` zaključava
+sve tranzitivne verzije i njihove SHA-256 hash vrijednosti. Docker build koristi
+`pip --require-hashes`; nakon namjerne izmjene ovisnosti lock treba ponovno
+generirati s Python 3.13 i `pip-compile --generate-hashes` te pregledati diff.
+
+Produkcija mora koristiti `zupa.settings.production`, točne `ALLOWED_HOSTS`,
+nov i jedinstven `SECRET_KEY`, zasebne jake DB/Redis tajne te HTTPS. Postavite
+`TRUST_X_FORWARDED_PROTO=True` samo kada kontrolirani reverse proxy uklanja
+klijentski `X-Forwarded-Proto` i sam ga ponovno postavlja. HSTS uključivanje
+poddomena i preload ostaju isključeni dok nisu provjerene sve poddomene.
+Produkcijska baza mora koristiti `DB_SSLMODE=verify-ca` ili `verify-full`;
+`CACHE_URL`, `CELERY_BROKER_URL` i `CELERY_RESULT_BACKEND` moraju koristiti
+`rediss://` i istu jaku `REDIS_PASSWORD` vrijednost. Aplikacija poslužiteljski
+prekida neaktivnu sesiju nakon 30 minuta i svaku sesiju nakon najviše 8 sati.
+
+`.env` nije dio repozitorija. Ako je ikada bio commitan, sve vrijednosti iz te
+datoteke treba rotirati; samo uklanjanje datoteke iz novog commita ne briše
+tajnu iz Git povijesti.
 
 ## Liturgijski kalendar
 

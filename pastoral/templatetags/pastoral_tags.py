@@ -246,7 +246,7 @@ def can_access(context, page):
     if request is None or not getattr(request, 'user', None):
         return False
     tenant_context = getattr(request, 'tenant_context', None)
-    role = tenant_context.role if tenant_context else request.user.role
+    role = tenant_context.role if tenant_context else ''
     from pastoral.services.permissions import can_access_page
     return can_access_page(page, role)
 

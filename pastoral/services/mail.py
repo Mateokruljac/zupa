@@ -69,7 +69,8 @@ def send_otp_login_email(
         'accent_color': accent_color,
         'parish_email': parish_email,
     }
-    subject = f'Pastoral — kod za prijavu: {otp_code}'
+    # Kod ne ide u subject jer ga mail gatewayi i notification previewi često logiraju.
+    subject = 'Pastoral — kod za prijavu'
     send_html_email(
         subject=subject,
         to=[to_email],

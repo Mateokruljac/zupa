@@ -1,5 +1,6 @@
 """Ninja API misnih nakana — session + CSRF, tenant schema preko ORM managera."""
 import logging
+import re
 from uuid import UUID
 
 from django.conf import settings
@@ -23,6 +24,12 @@ from liturgija.services.mass_intentions import (
 from pastoral.services.permissions import can_access_page
 
 logger = logging.getLogger(__name__)
+SAFE_ERROR_CODE = re.compile(r'^[a-z0-9_]{1,64}$')
+
+
+def _public_error_code(error) -> str:
+    code = str(error)
+    return code if SAFE_ERROR_CODE.fullmatch(code) else 'request_rejected'
 
 
 class LiturgySessionAuth(SessionAuth):
@@ -31,7 +38,8 @@ class LiturgySessionAuth(SessionAuth):
     def authenticate(self, request, key):
         if not request.user.is_authenticated:
             return None
-        if not can_access_page('nakane', getattr(request.user, 'role', '')):
+        tenant_role = getattr(getattr(request, 'tenant_context', None), 'role', '')
+        if not can_access_page('nakane', tenant_role):
             raise AuthorizationError()
         return request.user
 
@@ -48,7 +56,10 @@ intentions_router = Router(tags=['nakane'])
 
 @intentions_api.exception_handler(ValidationError)
 def invalid_intention_payload(request, exc):
-    logger.warning('intentions: nevaljan unos: %s', exc.errors)
+    logger.warning(
+        'intentions: validation rejected error_count=%s',
+        len(getattr(exc, 'errors', ()) or ()),
+    )
     return intentions_api.create_response(
         request,
         {'ok': False, 'error': 'invalid'},
@@ -58,10 +69,11 @@ def invalid_intention_payload(request, exc):
 
 @intentions_api.exception_handler(HttpError)
 def intention_http_error(request, exc):
-    logger.warning('intentions: %s', exc)
+    error_code = _public_error_code(exc)
+    logger.warning('intentions: request rejected status=%s code=%s', exc.status_code, error_code)
     return intentions_api.create_response(
         request,
-        {'ok': False, 'error': str(exc)},
+        {'ok': False, 'error': error_code},
         status=exc.status_code,
     )
 

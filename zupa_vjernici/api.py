@@ -1,5 +1,6 @@
 """Ninja API kartice obitelji — session + CSRF, samo otvorena obitelj."""
 import logging
+import re
 from datetime import date
 
 from django.conf import settings
@@ -31,6 +32,12 @@ from zupa_vjernici.services.family_card import (
 )
 
 logger = logging.getLogger(__name__)
+SAFE_ERROR_CODE = re.compile(r'^[a-z0-9_]{1,64}$')
+
+
+def _public_error_code(error) -> str:
+    code = str(error)
+    return code if SAFE_ERROR_CODE.fullmatch(code) else 'request_rejected'
 
 CARD_RESPONSES = {
     200: FamilyCardMutationOut,
@@ -46,7 +53,8 @@ class FamilyCardSessionAuth(SessionAuth):
     def authenticate(self, request, key):
         if not request.user.is_authenticated:
             return None
-        if not can_access_page('obitelji', getattr(request.user, 'role', '')):
+        tenant_role = getattr(getattr(request, 'tenant_context', None), 'role', '')
+        if not can_access_page('obitelji', tenant_role):
             raise AuthorizationError()
         return request.user
 
@@ -73,10 +81,15 @@ def invalid_family_card_payload(request, exc):
 
 @families_api.exception_handler(HttpError)
 def family_card_http_error(request, exc):
-    logger.warning('kartica obitelji: %s', exc)
+    error_code = _public_error_code(exc)
+    logger.warning(
+        'kartica obitelji: request rejected status=%s code=%s',
+        exc.status_code,
+        error_code,
+    )
     return families_api.create_response(
         request,
-        {'ok': False, 'error': str(exc), 'fields': {}},
+        {'ok': False, 'error': error_code, 'fields': {}},
         status=exc.status_code,
     )
 

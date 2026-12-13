@@ -12,6 +12,7 @@ from core.admin_import_formats import SUPPORTED_FILE_TYPES, detect_import_file_t
 
 
 PLACEHOLDER_PATTERN = re.compile(r'\{\{([^{}]+)\}\}')
+MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024
 
 
 def validate_import_mapping(mapping, allowed_fields: set[str] | None = None):
@@ -117,6 +118,8 @@ class ModelMappingImportForm(forms.Form):
 
     def clean_import_file(self):
         uploaded_file = self.cleaned_data['import_file']
+        if uploaded_file.size > MAX_IMPORT_FILE_BYTES:
+            raise ValidationError('Datoteka smije imati najviše 5 MB.')
         self.detected_file_type = detect_import_file_type(uploaded_file.name)
         return uploaded_file
 

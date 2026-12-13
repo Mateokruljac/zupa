@@ -12,6 +12,37 @@ from tablib import Dataset
 
 
 SUPPORTED_FILE_TYPES = frozenset({'CSV', 'XLS', 'XLSX', 'JSON', 'XML'})
+MAX_IMPORT_ROWS = 50_000
+MAX_IMPORT_COLUMNS = 500
+MAX_XML_DEPTH = 64
+MAX_XML_ELEMENTS = 100_000
+
+
+def _safe_xml_root(content):
+    probe = content[:4096]
+    if isinstance(probe, str):
+        forbidden_markup = '<!doctype' in probe.lower() or '<!entity' in probe.lower()
+    else:
+        lowered = bytes(probe).lower()
+        forbidden_markup = b'<!doctype' in lowered or b'<!entity' in lowered
+    if forbidden_markup:
+        raise ValidationError('XML DTD i entiteti nisu dopušteni.')
+    try:
+        root = ET.fromstring(content)
+    except (ET.ParseError, ValueError) as exc:
+        raise ValidationError('XML datoteka nije ispravna.') from exc
+
+    element_count = 0
+    stack = [(root, 1)]
+    while stack:
+        element, depth = stack.pop()
+        element_count += 1
+        if element_count > MAX_XML_ELEMENTS:
+            raise ValidationError('XML datoteka sadrži previše elemenata.')
+        if depth > MAX_XML_DEPTH:
+            raise ValidationError('XML datoteka je preduboko ugniježđena.')
+        stack.extend((child, depth + 1) for child in list(element))
+    return root
 
 
 def detect_import_file_type(filename: str) -> str:
@@ -31,16 +62,27 @@ def detect_import_file_type(filename: str) -> str:
 
 
 def _dataset_from_rows(rows, header_row: int) -> Dataset:
-    rows = list(rows)
-    if header_row >= len(rows):
+    iterator = iter(rows)
+    header = None
+    for row_index, row in enumerate(iterator):
+        if row_index == header_row:
+            header = list(row)
+            break
+    if header is None:
         raise ValidationError('Zaglavlje nije pronađeno u datoteci.')
-    headers = [str(value) if value is not None else '' for value in rows[header_row]]
+    if len(header) > MAX_IMPORT_COLUMNS:
+        raise ValidationError('Datoteka ima previše stupaca.')
+    headers = [str(value) if value is not None else '' for value in header]
     if not any(headers):
         raise ValidationError('Redak zaglavlja ne sadrži nazive stupaca.')
     if len(headers) != len(set(headers)):
         raise ValidationError('Nazivi stupaca u datoteci moraju biti jedinstveni.')
     dataset = Dataset(headers=headers)
-    for row in rows[header_row + 1:]:
+    for row_count, row in enumerate(iterator, start=1):
+        if row_count > MAX_IMPORT_ROWS:
+            raise ValidationError('Datoteka ima previše redaka.')
+        if len(row) > MAX_IMPORT_COLUMNS:
+            raise ValidationError('Datoteka ima previše stupaca.')
         dataset.append(list(row))
     return dataset
 
@@ -85,7 +127,11 @@ def _json_dataset(data, root_path: str) -> Dataset:
         raise ValidationError(
             f"JSON root '{root_path}' mora sadržavati objekt ili listu objekata."
         )
+    if len(records) > MAX_IMPORT_ROWS:
+        raise ValidationError('Datoteka ima previše redaka.')
     headers = list(dict.fromkeys(key for record in records for key in record))
+    if len(headers) > MAX_IMPORT_COLUMNS:
+        raise ValidationError('Datoteka ima previše stupaca.')
     dataset = Dataset(headers=headers)
     for record in records:
         dataset.append([record.get(header) for header in headers])
@@ -133,6 +179,8 @@ def _xml_dataset(xml_root, root_path: str) -> Dataset:
     records = list(root)
     if not records or all(not list(record) for record in records):
         records = [root]
+    if len(records) > MAX_IMPORT_ROWS:
+        raise ValidationError('Datoteka ima previše redaka.')
     rows = [
         {_xml_tag(child): child.text for child in record if not list(child)}
         for record in records
@@ -140,6 +188,8 @@ def _xml_dataset(xml_root, root_path: str) -> Dataset:
     headers = list(dict.fromkeys(key for row in rows for key in row))
     if not headers:
         raise ValidationError('U XML rootu nisu pronađeni stupci.')
+    if len(headers) > MAX_IMPORT_COLUMNS:
+        raise ValidationError('Datoteka ima previše stupaca.')
     dataset = Dataset(headers=headers)
     for row in rows:
         dataset.append([row.get(header) for header in headers])
@@ -200,6 +250,10 @@ class ConfigurableXLSFormat(base_formats.Format):
 
         workbook = xlrd.open_workbook(file_contents=in_stream)
         sheet = workbook.sheet_by_index(0)
+        if sheet.nrows > MAX_IMPORT_ROWS + self.header_row + 1:
+            raise ValidationError('Datoteka ima previše redaka.')
+        if sheet.ncols > MAX_IMPORT_COLUMNS:
+            raise ValidationError('Datoteka ima previše stupaca.')
         rows = [sheet.row_values(index) for index in range(sheet.nrows)]
         return _dataset_from_rows(rows, self.header_row)
 
@@ -261,10 +315,7 @@ class ConfigurableXMLFormat(base_formats.Format):
         return True
 
     def create_dataset(self, in_stream, **kwargs):
-        try:
-            root = ET.fromstring(in_stream)
-        except ET.ParseError as exc:
-            raise ValidationError('XML datoteka nije ispravna.') from exc
+        root = _safe_xml_root(in_stream)
         root_path = self.root_path
         if root_path is None:
             roots = _xml_root_options(root)
@@ -308,7 +359,7 @@ def import_file_root_options(file_type: str, content: bytes, encoding='utf-8-sig
         if str(file_type).upper() == 'JSON':
             return _json_root_options(json.loads(content.decode(encoding)))
         if str(file_type).upper() == 'XML':
-            return _xml_root_options(ET.fromstring(content))
+            return _xml_root_options(_safe_xml_root(content))
     except (UnicodeDecodeError, json.JSONDecodeError, ET.ParseError) as exc:
         raise ValidationError(f'{str(file_type).upper()} datoteka nije ispravna.') from exc
     return []

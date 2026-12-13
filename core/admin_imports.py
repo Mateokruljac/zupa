@@ -31,6 +31,7 @@ from core.admin_import_formats import (
     import_file_root_options,
 )
 from core.admin_import_forms import (
+    MAX_IMPORT_FILE_BYTES,
     ModelMappingConfirmImportForm,
     ModelMappingImportForm,
     validate_import_mapping,
@@ -39,7 +40,10 @@ from core.workflow_admin import WorkflowAdminMixin
 from core.scheduling_admin import SchedulingAdminMixin
 from core.admin_filters import DateRangeFieldListFilter
 from core.admin_readonly import ReadOnlyHistoryAdminMixin
-from pastoral.admin_mixins import ParishTechnicalAdminMixin
+from pastoral.admin_mixins import (
+    ParishTechnicalAdminMixin,
+    tenant_admin_request_allowed,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -202,6 +206,12 @@ class MappedModelResource(resources.ModelResource):
             return
         super().do_instance_save(instance, is_create)
 
+    def export_field(self, field, instance, **kwargs):
+        value = super().export_field(field, instance, **kwargs)
+        if isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@')):
+            return "'" + value
+        return value
+
     def before_import(self, dataset, **kwargs):
         if self.import_mapping is None:
             raise ValidationError('Definirajte mapiranje uvoza.')
@@ -325,7 +335,7 @@ class GenericModelImportExportAdminMixin(ImportExportMixin):
 
     @staticmethod
     def _is_active_staff(request):
-        return bool(request.user.is_active and request.user.is_staff)
+        return tenant_admin_request_allowed(request)
 
     def has_module_permission(self, request):
         return self._is_active_staff(request)
@@ -471,6 +481,11 @@ class GenericModelImportExportAdminMixin(ImportExportMixin):
         uploaded_file = request.FILES.get('import_file')
         if uploaded_file is None:
             return JsonResponse({'error': 'Odaberite datoteku.'}, status=400)
+        if uploaded_file.size > MAX_IMPORT_FILE_BYTES:
+            return JsonResponse(
+                {'error': 'Datoteka smije imati najviše 5 MB.'},
+                status=400,
+            )
         try:
             file_type = detect_import_file_type(uploaded_file.name)
             file_settings = self._file_settings(file_type, request)
@@ -480,7 +495,7 @@ class GenericModelImportExportAdminMixin(ImportExportMixin):
         except Exception as exc:
             logger.exception('Neuspjelo čitanje import datoteke za %s', self.model._meta.label)
             return JsonResponse(
-                {'error': f'Datoteku nije moguće pročitati: {exc}'}, status=400,
+                {'error': 'Datoteku nije moguće sigurno pročitati.'}, status=400,
             )
         sample_rows = [
             ['' if value is None else str(value) for value in row]
@@ -523,7 +538,7 @@ class GenericModelImportExportAdminMixin(ImportExportMixin):
             )
         except Exception as exc:
             logger.exception('Neuspjela priprema importa za %s', self.model._meta.label)
-            form.add_error(None, f'Nije moguće pripremiti pregled uvoza: {exc}')
+            form.add_error(None, 'Nije moguće sigurno pripremiti pregled uvoza.')
             if tmp_storage is not None:
                 tmp_storage.remove()
             return self._render_import_page(

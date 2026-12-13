@@ -1,6 +1,5 @@
 from urllib.parse import urlencode
 
-from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
@@ -14,21 +13,22 @@ from django_ratelimit.decorators import ratelimit
 from pastoral.forms import LoginForm, OtpVerifyForm
 from pastoral.services.data import ParishDataService
 from pastoral.services.otp import send_login_code, verify_login_code
+from pastoral.services.tenant_access import active_user_and_membership
 from pastoral.web_manifest_data import WEB_MANIFEST
-from pastoral.models import User
+from pastoral.models import ParishMembership
 from django_multitenant.schema import with_tenant_schema
 
 TECHNICAL_ADMIN_ROLES = frozenset({'zupnik', 'upravitelj'})
 
 
 @with_tenant_schema
-def ensure_technical_admin_access(user):
+def ensure_technical_admin_access(user, role):
     """Župnik i upravitelj smiju u tehničku administraciju (`is_staff`).
 
     OTP prijava u Pastoral ne postavlja staff sama od sebe; bez ovoga
     `/admin/` javlja da nema ovlasti iako je korisnik prijavljen.
     """
-    if user.role not in TECHNICAL_ADMIN_ROLES or user.is_staff:
+    if role not in TECHNICAL_ADMIN_ROLES or user.is_staff:
         return user
     user.is_staff = True
     user.save(update_fields=['is_staff'])
@@ -67,7 +67,8 @@ def _login_destination(request, authenticated_user):
     )
     if not destination_is_safe:
         return reverse('pastoral:app')
-    if requested_destination.startswith('/admin/') and not authenticated_user.is_staff:
+    tenant_role = getattr(getattr(request, 'tenant_context', None), 'role', '')
+    if requested_destination.startswith('/admin/') and tenant_role not in TECHNICAL_ADMIN_ROLES:
         messages.warning(
             request,
             'Nemate ovlasti za tehničku administraciju.',
@@ -117,26 +118,34 @@ def _verify_pending_login(request, pending_login: dict):
             pending_login['email'],
             pending_login['role'],
             verification_form.cleaned_data['code'],
+            challenge_id=pending_login.get('challenge_id'),
         )
         if code_is_valid:
-            user, _ = User.objects.get_or_create(
-                email=pending_login['email'],
-                defaults={
-                    'name': pending_login['email'].split('@')[0],
-                    'role': pending_login['role'],
-                },
-            )
-            user.role = pending_login['role']
-            user.save(update_fields=['role'])
-            ensure_technical_admin_access(user)
+            user, membership = active_user_and_membership(pending_login['email'])
+            if user is None or membership is None:
+                request.session.pop('otp_pending', None)
+                messages.error(request, 'Pristup ovoj župi nije aktivan.')
+                return _render_login_page(request, {
+                    'form': LoginForm(),
+                    'otp_form': OtpVerifyForm(),
+                }, status=403)
+            ensure_technical_admin_access(user, membership.role)
             login(request, user)
+            request.tenant_context = membership
+            request.parish = membership.parish
             request.session.pop('otp_pending', None)
-            messages.success(request, f'Dobrodošli, {user.role_label}.')
+            role_label = dict(ParishMembership.Role.choices).get(
+                membership.role,
+                membership.role,
+            )
+            messages.success(request, f'Dobrodošli, {role_label}.')
             return redirect(_login_destination(request, user))
 
         verification_messages = {
             'expired': 'Kod je istekao. Zatražite novi kod.',
             'missing': 'Kod više nije aktivan. Zatražite novi kod.',
+            'locked': 'Previše neispravnih pokušaja. Zatražite novi kod.',
+            'access_denied': 'Pristup ovoj župi nije aktivan.',
         }
         messages.error(
             request,
@@ -149,7 +158,7 @@ def _verify_pending_login(request, pending_login: dict):
         request,
         _otp_login_context(
             email=pending_login.get('email'),
-            recipient=getattr(settings, 'OTP_RECIPIENT', ''),
+            recipient='',
             verification_form=verification_form,
         ),
     )
@@ -157,33 +166,12 @@ def _verify_pending_login(request, pending_login: dict):
 
 def _request_login_code(request, login_form: LoginForm):
     email_address = login_form.cleaned_data['email'].lower()
-    user_role = (
-        User.objects.filter(email__iexact=email_address)
-        .values_list('role', flat=True)
-        .first()
-        or User._meta.get_field('role').default
-    )
     email_was_sent, email_result = send_login_code(
         request,
         email=email_address,
-        role=user_role,
     )
     if not email_was_sent:
-        if email_result.get('error') == 'cooldown':
-            messages.error(
-                request,
-                f'Pričekajte {email_result["retry_after_seconds"]} '
-                'sekundi prije slanja novog koda.',
-            )
-            return _render_login_page(request, {
-                'form': login_form,
-                'otp_form': OtpVerifyForm(),
-            }, status=429)
-        error_detail = email_result.get('detail') or email_result.get(
-            'error',
-            'mail_failed',
-        )
-        messages.error(request, f'Nije moguće poslati e-mail: {error_detail}')
+        messages.error(request, 'Kod trenutačno nije moguće poslati.')
         return _render_login_page(request, {
             'form': login_form,
             'otp_form': OtpVerifyForm(),
@@ -191,12 +179,9 @@ def _request_login_code(request, login_form: LoginForm):
 
     recipient = email_result.get(
         'recipient',
-        getattr(settings, 'OTP_RECIPIENT', ''),
+        '',
     )
-    messages.success(
-        request,
-        f'Kod je poslan na e-mail ({recipient}). Unesite ga ispod.',
-    )
+    messages.success(request, email_result.get('message'))
     return _render_login_page(
         request,
         _otp_login_context(email=email_address, recipient=recipient),

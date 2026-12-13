@@ -2,6 +2,7 @@ from django.core.management.base import BaseCommand
 
 from pastoral.models import User
 from pastoral.services.data import ParishDataService
+from pastoral.services.memberships import provision_active_membership
 from django_multitenant.schema import with_tenant_schema
 
 
@@ -33,6 +34,11 @@ class Command(BaseCommand):
             if not user.is_platform_owner:
                 user.is_superuser = False
             user.save()
+            provision_active_membership(
+                parish=svc.parish,
+                user=user,
+                role=role,
+            )
             self.stdout.write(f'  {email} ({role})')
 
         self.stdout.write(self.style.SUCCESS('Gotovo.'))

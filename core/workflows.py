@@ -14,6 +14,8 @@ from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 
+from pastoral.services.tenant_access import tenant_role_for_actor
+
 
 @dataclass(frozen=True)
 class TransitionRule:
@@ -147,9 +149,10 @@ def _actor_can_execute(actor, rule: TransitionRule) -> bool:
         return True
     if not getattr(actor, 'is_authenticated', False) or not getattr(actor, 'is_active', False):
         return False
-    if getattr(actor, 'is_superuser', False) or getattr(actor, 'is_staff', False):
-        return True
-    return not rule.roles or getattr(actor, 'role', '') in rule.roles
+    tenant_role = tenant_role_for_actor(actor)
+    if not tenant_role:
+        return False
+    return not rule.roles or tenant_role in rule.roles
 
 
 def available_transitions(instance, actor=None) -> tuple[TransitionRule, ...]:

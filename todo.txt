@@ -210,3 +210,221 @@ potrebni za konkretnu vrstu obavijesti:
 
 Vremensku zonu po tenantu uvoditi tek ako aplikaciju počnu koristiti župe iz
 različitih vremenskih zona. Ne graditi opći jezik rasporeda.
+
+## Zajednički imenik župa u Hrvatskoj
+
+Prije šire produkcijske uporabe pripremiti import svih župa u Hrvatskoj kako bi
+svaki ovlašteni župni korisnik mogao pronaći dostupnu župu i njezine službene
+kontaktne podatke.
+
+Imenik treba biti zajednički, read-only referentni katalog dostupan svim
+tenantima, a ne kopija podataka unutar svake tenant sheme. Za svaku župu, prema
+dostupnosti autoritativnog izvora, čuvati najmanje:
+
+- službeni naziv i eventualno titular;
+- pripadajuću biskupiju, nadbiskupiju ili eparhiju;
+- mjesto i službenu adresu;
+- službeni telefon, e-mail i mrežnu stranicu;
+- status aktivnosti i izvor podatka;
+- datum posljednje provjere ili osvježavanja.
+
+Prije importa treba odabrati autoritativni izvor, definirati stabilni vanjski
+identifikator i pravila spajanja duplikata. Ponovljeni import mora biti
+idempotentan i smije osvježavati samo podatke kojima upravlja odabrani izvor.
+Ručne lokalne bilješke ili korekcije ne smiju se automatski prebrisati.
+
+Kontakti moraju biti službeni javno objavljeni kontakti župe, bez privatnih
+telefona ili adresa pojedinih svećenika. Pristup katalogu mora poštovati
+postojeće ovlasti, a izmjene izvora i ručne korekcije trebaju biti auditirane.
+
+## Pre-produkcijski sigurnosni pregled i plan testova
+
+Prije produkcijskog puštanja provesti zaseban sigurnosni pregled cijelog
+projekta. Pregled treba najmanje obuhvatiti:
+
+- izolaciju tenant shema i sprječavanje pristupa podacima druge župe;
+- ovlasti, uloge, impersonaciju i razliku između globalnog vlasnika aplikacije
+  i tenant korisnika;
+- javne obrasce, rate limiting, OTP, CSRF, XSS sanitizaciju i zaštitu od
+  automatiziranih prijava;
+- upravljanje tajnama, e-mail postavke, Redis/Celery payload i redakciju logova;
+- import/export, dopuštene vrste i veličine datoteka te zaštitu od formula i
+  zlonamjernog sadržaja;
+- audit zapise, nepromjenjivost službenih podataka i zaštitu ručnih korekcija;
+- sigurnosne HTTP postavke, cookies, dopuštene hostove i produkcijske error
+  stranice;
+- backup/restore postupak i provjeru da se osjetljivi podaci ne pojavljuju u
+  privremenim artefaktima.
+
+Testove ne proširivati nasumično prije pilota. Prije produkcije napisati
+detaljan plan prioritetnih testova koji uključuje:
+
+- tenant izolaciju i negativne permission scenarije;
+- ključne poslovne naredbe, statusne prijelaze i rollback transakcija;
+- idempotentne importe i Celery retry bez duplikata;
+- javne prijave, sanitizaciju i sigurno slanje e-maila;
+- matične i sakramentalne zapise, zaključavanje i korektivne zapise;
+- sigurnosne regresije za admin, portal i API ulaze;
+- osnovne smoke testove migracija i kritičnih korisničkih tokova.
+
+Plan treba razlikovati testove koji blokiraju produkcijsko izdanje od kasnijeg
+povećavanja pokrivenosti. Sigurnosni nalazi visokog prioriteta moraju biti
+riješeni prije produkcije.
+
+## Prioritetne otvorene odluke prije produkcije
+
+### Autoritativni tenant, župa i članstvo korisnika
+
+Prije produkcije ponovno provjeriti da middleware, portal, API, Django admin,
+importi i Celery taskovi koriste isti autoritativni postupak za određivanje
+tenant sheme, aktivne župe i članstva korisnika. Ne smije postojati fallback
+koji župu određuje iz nepouzdanog parametra zahtjeva ili objekta iz druge
+tenant sheme.
+
+Treba eksplicitno odlučiti može li tenant korisnik pripadati većem broju župa.
+Ako može, odabir aktivne župe mora biti eksplicitan, auditiran i provjeren pri
+svakoj poslovnoj naredbi. Globalni vlasnik aplikacije i kontrolirana
+impersonacija moraju ostati odvojeni od običnog tenant članstva.
+
+Ovo je produkcijska sigurnosna granica i mora imati negativne testove pristupa
+podacima druge župe.
+
+### Cjelovita sigurnosna politika javnih obrazaca
+
+Prije produkcije za svaku vrstu javne prijave definirati kao jedan usklađeni
+paket:
+
+- tko smije pregledavati i obrađivati prijavu;
+- najveću veličinu i dopušten sadržaj svakog polja;
+- rate limiting i pristupačnu bot zaštitu, po mogućnosti bez obvezne CAPTCHA-e;
+- potrebnu privolu i obavijest o obradi podataka;
+- rok čuvanja za novu, obrađenu, odbijenu i otkazanu prijavu;
+- audit sigurnosno važnih radnji i postupak za konačni neuspjeh obavijesti;
+- brisanje ili anonimizaciju bez uklanjanja potrebnog poslovnog audita.
+
+Ne dodavati pojedinačne zaštite koje se mogu zaobići drugim javnim ulazom.
+
+### Retention matrica
+
+Prije uvođenja automatskog čišćenja potvrditi matricu rokova čuvanja za:
+
+- istekle i iskorištene OTP izazove;
+- javne prijave prema statusu i vrsti;
+- minimalnu evidenciju e-mail isporuke i konačne pogreške pozadinskih poslova;
+- buduće privitke, generirane dokumente i export artefakte;
+- poslovni audit, sigurnosne zapise i backup kopije.
+
+Za svaku vrstu podatka matrica mora navesti vlasnika odluke, pravnu ili poslovnu
+osnovu, rok, završnu radnju (`delete`, anonimizacija ili agregiranje) i utjecaj
+na backup. Cleanup taskove ne implementirati prije potvrde matrice.
+
+### Nepoznat spol pri importu osobe
+
+Prije većih importa uvesti eksplicitnu vrijednost `Nije navedeno` i ukloniti
+muški spol kao implicitni fallback za nepoznat ili nepodržan obiteljski odnos.
+Poznati postojeći spol ne smije se prebrisati izvođenjem iz odnosa. Postojeće
+muške zapise ne mijenjati masovno; sumnjive zapise ponuditi za ručni pregled.
+Promjena mora obuhvatiti model, obrasce, prikaze, filtre, import/export i mjesta
+koja poslovno zahtijevaju poznat spol.
+
+### Uvjetni preflight stare migracije crkvenih davanja
+
+Povijesnu migraciju
+`zupa_vjernici/migrations/0004_split_church_donations_into_categories.py` ne
+mijenjati. Ako prije produkcije postoji tenant baza ili backup nastao prije te
+migracije, prije nadogradnje read-only provjeriti kolizije izvedenih
+identifikatora sa sufiksom `-dar` i ograničenje od 64 znaka. Problematične
+slučajeve riješiti novom forward migracijom ili eksplicitnim alatom.
+
+Ako ne postoji nijedna takva legacy baza, ova provjera nije potreban posao za
+pilot.
+
+## Otvorene odluke koje ostaju za kasniju fazu
+
+- Autoritativna pohrana izdanih PDF dokumenata, checksum, snapshot ulaza i
+  konkretan storage provider čekaju odluku o dokumentima, pristupu, backupu i
+  retentionu.
+- Zajednički model privitaka čeka matricu vrsta datoteka, dopuštenih veličina,
+  uloga, skeniranja i rokova čuvanja. Upload se ne uvodi prije te matrice.
+- Financijske stavke, zaključani izračuni i pravila financijskog audita čekaju
+  potvrđen poslovni model financija. Ne uvoditi stavke, poreze, popuste ni
+  složene snapshotove samo radi tehničke urednosti.
+- Širi katalog isporuka obavijesti uvodi se tek nakon više stvarnih outbound
+  tokova. Za pilot ostaje postojeće idempotentno slanje javne prijave s najviše
+  tri retry pokušaja i konačnim redigiranim zapisom pogreške.
+
+## Schema-driven obrasci — budući pilot
+
+`RegisterTemplateVersion` već sadrži `field_schema`, `validation_schema` i
+`print_configuration`, ali prvu stvarnu primjenu schema-driven obrazaca treba
+odgoditi do odabira jedne jasno ograničene domene.
+
+Prvi pilot treba napraviti na jednom internom dokumentu koji nije kanonski
+osjetljiv. Objavljena verzija sheme mora biti jedini izvor za prikaz i
+poslužiteljsku validaciju, a izdani zapis mora trajno čuvati vezu na verziju
+prema kojoj je nastao. Stariji zapisi moraju ostati čitljivi prema svojoj
+izvornoj verziji.
+
+Prije implementacije treba odlučiti:
+
+- koji je interni dokument prvi pilot;
+- koja se polja smiju mijenjati bez deploymenta;
+- tko smije objaviti novu verziju sheme;
+- kako se čitaju i ispisuju starije verzije;
+- kako schema-driven validacija utječe na import i export.
+
+Ne primjenjivati ovaj pristup na matične ili druge kanonski osjetljive zapise
+dok pilot ne potvrdi serversku validaciju, verzioniranje i kompatibilnost.
+
+## Poslovi samo nakon mjerenja ili nove poslovne odluke
+
+Sljedeće mogućnosti ne implementirati unaprijed. Svaka zahtijeva potvrđenu
+poslovnu potrebu, pouzdan izvor podataka i imenovanu osobu odgovornu za rezultat:
+
+- preagregiranje dashboard metrika i povijesnih trendova;
+- godišnje otvaranje godina matičnih knjiga;
+- periodično generiranje financijskih ili biskupijskih izvještaja;
+- sinkronizacija vanjskih crkvenih šifrarnika;
+- OCR i ekstrakcija metapodataka iz skeniranih isprava;
+- automatska priprema nacrta župnog listića;
+- godišnji pastoralni plan i kvartalni izračun ostvarenja.
+
+Izravni izračuni, ručno odobrene naredbe i postojeći administrativni tokovi
+ostaju zadani pristup dok mjerenje ne pokaže problem koji automatizacija stvarno
+rješava.
+
+## Uvjetni redoslijed daljnjeg razvoja
+
+Ovaj popis nije preduvjet za pilot, nego redoslijed rasprave kada se pojavi
+konkretna potreba:
+
+1. Nastaviti objedinjavati tenant postavke kroz postojeći tipizirani servis;
+   nove domene dodavati postupno, bez tajni u poslovnim postavkama.
+2. Poslovne promjene s više ulaza postupno usmjeravati kroz zajedničke naredbe i
+   kratke transakcijske granice; ne graditi opći framework.
+3. Proširivati postojeći selektivni poslovni audit i evidenciju samo konačnih
+   pogrešaka važnih pozadinskih poslova; ne spremati svako izvršenje.
+4. Održavati sigurnost javnih obrazaca, poslužiteljsku validaciju i ispravan
+   tenant/member kontekst kao trajni prioritet.
+5. Širi sustav obavijesti, isporuke i retry politike uvoditi tek nakon odluke o
+   notification modelu; postojeći konkretni tokovi zadržavaju vlastitu
+   idempotentnu isporuku.
+6. Read-only provjere kvalitete podataka prvo pokretati ručno i nalaze vezati uz
+   postojeće uloge; ne uvoditi novu organizacijsku hijerarhiju.
+7. Eksplicitne statusne prijelaze uvoditi po domenama u kojima više ulaza danas
+   ponavlja ista pravila, posebno za matične knjige, sakramente i prijave.
+8. Sustav dokumenata, tipizirane privitke i storage odluku odgoditi do jasne
+   politike pristupa, retentiona i autoritativnog formata.
+9. Schema-driven obrasce prvo provjeriti na jednom internom verzioniranom
+   dokumentu, nikada izravno na osjetljivim maticama.
+10. Trajni staging i odvojeno odobrenje uvesti samo za dokazano velike ili
+    osjetljive importe; postojeći dry-run ostaje dovoljan za pilot.
+11. Pravila vremenskih kolizija uvoditi po vrsti osobe, lokacije ili resursa,
+    razlikujući zabranu, potvrdivo upozorenje i dopušten preklop.
+12. Financijske promjene i izdane dokumente proširivati tek uz zaključane
+    snapshotove i jasna pravila poništavanja, pristupa i audita.
+13. Zadržati jednostavni liveness endpoint. Readiness, metrike i širi operativni
+    nadzor dodati tek kada deployment infrastruktura to stvarno zahtijeva.
+14. Django admin poboljšavati selektivno prema stvarnim problemima velikih
+    skupova, uz očuvanje postojećeg izgleda, searcha, filtera, paginacije,
+    grupnih akcija i permission ponašanja.

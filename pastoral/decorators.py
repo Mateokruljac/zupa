@@ -25,7 +25,7 @@ def pastoral_login_required(view_function):
         if page in {None, 'app'}:
             page = 'dashboard'
         tenant_context = getattr(request, 'tenant_context', None)
-        active_role = tenant_context.role if tenant_context else request.user.role
+        active_role = tenant_context.role if tenant_context else ''
         if not can_access_page(page, active_role):
             if is_locked_finance_page(page):
                 messages.error(request, 'Ovaj financijski modul je zaključan za vašu ulogu.')

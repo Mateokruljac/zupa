@@ -8,7 +8,6 @@ from django.views.decorators.http import require_http_methods
 from django_ratelimit.decorators import ratelimit
 
 from pastoral.forms import LoginForm
-from pastoral.models import User
 from pastoral.services.otp import send_login_code
 from pastoral.services.api_actions import dispatch_action
 from pastoral.services.data import ParishDataService
@@ -51,41 +50,25 @@ def send_otp_api(request):
         }, status=400)
 
     email_address = login_form.cleaned_data['email'].lower()
-    user_role = (
-        User.objects.filter(email__iexact=email_address)
-        .values_list('role', flat=True)
-        .first()
-        or User._meta.get_field('role').default
-    )
     email_was_sent, email_result = send_login_code(
         request,
         email=email_address,
-        role=user_role,
     )
     if not email_was_sent:
-        if email_result.get('error') == 'cooldown':
-            return JsonResponse({
-                'ok': False,
-                'error': 'otp_resend_cooldown',
-                'retry_after_seconds': email_result['retry_after_seconds'],
-            }, status=429)
         return JsonResponse({
             'ok': False,
-            'error': email_result.get('error', 'mail_failed'),
-            'detail': email_result.get('detail', ''),
-            'recipient': email_result.get(
-                'recipient',
-                getattr(settings, 'OTP_RECIPIENT', ''),
-            ),
+            'error': 'mail_failed',
+            'detail': 'Kod trenutačno nije moguće poslati.',
         }, status=502)
 
     recipient = email_result.get(
         'recipient',
-        getattr(settings, 'OTP_RECIPIENT', ''),
+        '',
     )
     return JsonResponse({
         'ok': True,
         'recipient': recipient,
+        'message': email_result.get('message'),
         'ttl_minutes': getattr(settings, 'OTP_TTL_MINUTES', 10),
     })
 
@@ -109,7 +92,8 @@ def parish_action_api(request):
     action_name = request_body.get('action')
     if not action_name:
         return JsonResponse({'ok': False, 'error': 'missing_action'}, status=400)
-    if action_name == 'reset_demo' and not request.user.is_staff:
+    tenant_role = getattr(getattr(request, 'tenant_context', None), 'role', '')
+    if action_name == 'reset_demo' and tenant_role not in {'zupnik', 'upravitelj'}:
         return JsonResponse({'ok': False, 'error': 'forbidden'}, status=403)
     action_payload = request_body.get('payload') or {}
     parish_data_service = ParishDataService.for_request(request)

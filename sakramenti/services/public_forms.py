@@ -1,5 +1,4 @@
 from django.db import connection
-from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.forms import Form
 from django.utils import timezone
@@ -55,6 +54,7 @@ def _display_field_value(field, value):
 
 def build_submission_payload(form_slug: str, form: Form) -> dict:
     cd = form.cleaned_data.copy()
+    cd.pop('website', None)
     consent_granted = bool(cd.get('gdpr_consent'))
     privacy_accepted = bool(cd.get('privacy_consent'))
     terms_accepted = bool(cd.get('terms_consent'))
@@ -118,7 +118,7 @@ def public_submission_email_message(submission) -> dict:
 
     svc = ParishDataService(submission.parish)
     parish_settings = svc.load_settings()
-    recipient = parish_settings.get('email') or getattr(settings, 'OTP_RECIPIENT', '')
+    recipient = parish_settings.get('email')
     if not recipient:
         raise ValidationError('Župa nema postavljenu adresu za obavijesti.')
 

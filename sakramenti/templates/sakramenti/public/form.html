@@ -13,6 +13,7 @@
 
 <form method="post" class="card public-form" id="public-form">
   {% csrf_token %}
+  {{ form.website }}
 
   {% if form.non_field_errors %}
   <div class="public-flash public-flash--error" role="alert">
@@ -22,7 +23,7 @@
 
   <div class="form-grid">
     {% for field in form %}
-      {% if field.name != 'gdpr_consent' %}
+      {% if field.name != 'gdpr_consent' and field.name != 'website' %}
       <div class="form-group{% if field.field.widget.attrs.rows %} form-wide{% endif %}">
         <label for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} *{% endif %}</label>
         {{ field }}

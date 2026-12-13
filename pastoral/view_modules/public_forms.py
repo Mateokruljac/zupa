@@ -4,6 +4,7 @@ from django.contrib import messages
 from django.http import Http404
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods
+from django_ratelimit.decorators import ratelimit
 
 from pastoral.services.data import ParishDataService
 from sakramenti.forms_public import (
@@ -48,6 +49,7 @@ def public_index_view(request):
 
 
 @require_http_methods(['GET', 'POST'])
+@ratelimit(key='ip', rate='10/h', method='POST', block=False)
 @with_tenant_schema
 def public_form_view(request, form: str):
     if form not in PUBLIC_FORMS:
@@ -65,11 +67,18 @@ def public_form_view(request, form: str):
         'parish_phone': parish_settings.get('phone', ''),
     }
 
+    response_status = 200
     if request.method == 'POST':
         public_form = form_class(request.POST, **form_kwargs)
-        if public_form.is_valid():
+        if getattr(request, 'limited', False):
+            public_form.add_error(
+                None,
+                'Previše prijava s ove mreže. Pokušajte ponovno kasnije.',
+            )
+            response_status = 429
+        elif public_form.is_valid():
             submission_payload = build_submission_payload(form, public_form)
-            submission_payload['id'] = f'ps_{uuid.uuid4().hex[:8]}'
+            submission_payload['id'] = f'ps_{uuid.uuid4().hex}'
             stored_submission = _store_public_submission(
                 parish_data_service,
                 submission_payload,
@@ -120,7 +129,7 @@ def public_form_view(request, form: str):
         'parish_settings': parish_settings,
         'street_not_listed': '__other__',
         'wizard_steps': wizard_steps,
-    })
+    }, status=response_status)
 
 
 def _legal_page_context(request, title):

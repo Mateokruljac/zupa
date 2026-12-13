@@ -10,6 +10,14 @@ from datetime import date
 from django.core.cache import cache
 
 HILP_BASE = 'https://hilp.hr/liturgija-dana/'
+MAX_HILP_RESPONSE_BYTES = 2 * 1024 * 1024
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follow a provider redirect to an unvalidated destination."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 # Slug bez dijakritike (WordPress permalink).
 WEEKDAY_SLUG = (
@@ -182,9 +190,16 @@ def fetch_hilp_day(iso: str) -> dict | None:
     url = hilp_url(iso)
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'Pastoral/1.0 (+zupa)'})
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            html = resp.read().decode('utf-8', errors='replace')
-    except (urllib.error.URLError, TimeoutError, OSError, UnicodeEncodeError):
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        with opener.open(req, timeout=25) as resp:
+            content_type = resp.headers.get_content_type()
+            if content_type != 'text/html':
+                return None
+            body = resp.read(MAX_HILP_RESPONSE_BYTES + 1)
+            if len(body) > MAX_HILP_RESPONSE_BYTES:
+                return None
+            html = body.decode('utf-8', errors='replace')
+    except (urllib.error.URLError, TimeoutError, OSError, UnicodeEncodeError, ValueError):
         return None
 
     if not _page_matches_date(html, iso):

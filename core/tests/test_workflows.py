@@ -155,6 +155,9 @@ class WorkflowMatrixTests(SimpleTestCase):
             return_value=version,
         ), patch.object(RegisterTemplateVersion, 'save') as save, patch(
             'core.models.WorkflowAuditEvent.objects.create'
+        ), patch(
+            'core.workflows.tenant_role_for_actor',
+            return_value='zupnik',
         ):
             changed = perform_transition.__wrapped__(
                 version,

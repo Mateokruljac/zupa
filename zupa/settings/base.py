@@ -13,7 +13,7 @@ SECRET_KEY = environment.str(
 )
 
 DEBUG = False
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = []
 
 SHARED_APPS = [
     'django_tenants',
@@ -65,16 +65,19 @@ CSRF_FAILURE_VIEW = 'zupa.error_views.csrf_failure'
 MIDDLEWARE = [
     'zupa.middleware.health_checks.HealthCheckMiddleware',
     'django_tenants.middleware.main.TenantMainMiddleware',
+    'zupa.middleware.request_tenant.RequestMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'zupa.middleware.security_headers.SecurityHeadersMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.locale.LocaleMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'zupa.middleware.session_security.SessionSecurityMiddleware',
+    'zupa.middleware.tenant_access.TenantAccessMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'zupa.middleware.request_tenant.RequestMiddleware',
 ]
 
 ROOT_URLCONF = 'zupa.urls'
@@ -123,9 +126,19 @@ SHOW_PUBLIC_IF_NO_TENANT_FOUND = False
 
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
-    {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'},
+    {
+        'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator',
+        'OPTIONS': {'min_length': 15},
+    },
     {'NAME': 'django.contrib.auth.password_validation.CommonPasswordValidator'},
     {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
+]
+
+PASSWORD_HASHERS = [
+    'django.contrib.auth.hashers.Argon2PasswordHasher',
+    'django.contrib.auth.hashers.PBKDF2PasswordHasher',
+    'django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher',
+    'django.contrib.auth.hashers.ScryptPasswordHasher',
 ]
 
 LANGUAGE_CODE = 'hr'
@@ -139,7 +152,8 @@ USE_TZ = True
 STATIC_URL = '/static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
 MEDIA_URL = '/media/'
-MEDIA_ROOT = BASE_DIR / 'static' / 'media'
+MEDIA_ROOT = BASE_DIR / 'media'
+FILE_UPLOAD_PERMISSIONS = 0o640
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -151,7 +165,7 @@ LOGOUT_REDIRECT_URL = 'pastoral:login'
 
 DEFAULT_FROM_EMAIL = environment.str('DEFAULT_FROM_EMAIL', default='noreply@pastoral.local')
 SERVER_EMAIL = DEFAULT_FROM_EMAIL
-OTP_RECIPIENT = environment.str('OTP_RECIPIENT', default='mateokruljac123@gmail.com')
+OTP_DELIVERY_OVERRIDE = environment.str('OTP_DELIVERY_OVERRIDE', default='')
 OTP_TTL_MINUTES = environment.int('OTP_TTL_MINUTES', default=10)
 OTP_MAX_ATTEMPTS = environment.int('OTP_MAX_ATTEMPTS', default=5)
 OTP_RESEND_COOLDOWN_SECONDS = environment.int(
@@ -196,6 +210,14 @@ CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_ALWAYS_EAGER = environment.bool('CELERY_TASK_ALWAYS_EAGER', default=False)
 CELERY_BEAT_SCHEDULER = 'django_celery_beat.schedulers:DatabaseScheduler'
+CELERY_TASK_SOFT_TIME_LIMIT = environment.int('CELERY_TASK_SOFT_TIME_LIMIT', default=12 * 60)
+CELERY_TASK_TIME_LIMIT = environment.int('CELERY_TASK_TIME_LIMIT', default=15 * 60)
+CELERY_RESULT_EXPIRES = environment.int('CELERY_RESULT_EXPIRES', default=60 * 60)
+CELERY_WORKER_MAX_TASKS_PER_CHILD = environment.int(
+    'CELERY_WORKER_MAX_TASKS_PER_CHILD',
+    default=500,
+)
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 
 CACHES = {
     'default': environment.cache(
@@ -206,16 +228,44 @@ CACHES = {
 CACHES['default']['KEY_FUNCTION'] = 'django_tenants.cache.make_key'
 CACHES['default']['REVERSE_KEY_FUNCTION'] = 'django_tenants.cache.reverse_key'
 
-DATA_UPLOAD_MAX_NUMBER_FIELDS = None
-DATA_UPLOAD_MAX_NUMBER_FILES = None
+DATA_UPLOAD_MAX_MEMORY_SIZE = environment.int(
+    'DATA_UPLOAD_MAX_MEMORY_SIZE',
+    default=5 * 1024 * 1024,
+)
+FILE_UPLOAD_MAX_MEMORY_SIZE = environment.int(
+    'FILE_UPLOAD_MAX_MEMORY_SIZE',
+    default=2 * 1024 * 1024,
+)
+DATA_UPLOAD_MAX_NUMBER_FIELDS = environment.int(
+    'DATA_UPLOAD_MAX_NUMBER_FIELDS',
+    default=2_000,
+)
+DATA_UPLOAD_MAX_NUMBER_FILES = environment.int(
+    'DATA_UPLOAD_MAX_NUMBER_FILES',
+    default=20,
+)
 ADMIN_ACTION_CELERY_THRESHOLD = 10_000
 
-X_FRAME_OPTIONS = 'SAMEORIGIN'
+X_FRAME_OPTIONS = 'DENY'
 
 SESSION_ENGINE = 'django.contrib.sessions.backends.db'
 SESSION_COOKIE_AGE = 8 * 60 * 60
+SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_DOMAIN = None
 SESSION_COOKIE_SAMESITE = 'Lax'
+SESSION_EXPIRE_AT_BROWSER_CLOSE = True
+SESSION_IDLE_TIMEOUT_SECONDS = environment.int(
+    'SESSION_IDLE_TIMEOUT_SECONDS',
+    default=30 * 60,
+)
+SESSION_ABSOLUTE_TIMEOUT_SECONDS = environment.int(
+    'SESSION_ABSOLUTE_TIMEOUT_SECONDS',
+    default=SESSION_COOKIE_AGE,
+)
+SESSION_TOUCH_INTERVAL_SECONDS = environment.int(
+    'SESSION_TOUCH_INTERVAL_SECONDS',
+    default=60,
+)
 CSRF_COOKIE_DOMAIN = None
 CSRF_COOKIE_SAMESITE = 'Lax'
 

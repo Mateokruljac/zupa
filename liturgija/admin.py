@@ -24,6 +24,7 @@ from core.admin_filters import DateRangeFieldListFilter
 from pastoral.admin_mixins import (
     ParishTechnicalAdminMixin,
     ProtectedReferenceAdminMixin,
+    tenant_admin_request_allowed,
 )
 
 
@@ -221,7 +222,7 @@ class LiturgicalCalendarEntryAdmin(ParishTechnicalAdminMixin, admin.ModelAdmin):
             refresh_primary_flags({previous_date})
 
     def has_delete_permission(self, request, obj=None):
-        return bool(request.user.is_active and request.user.is_staff)
+        return tenant_admin_request_allowed(request)
 
     def delete_model(self, request, calendar_entry):
         """Obriši jedan red pa ponovo izračunaj glavno slavlje tog datuma."""

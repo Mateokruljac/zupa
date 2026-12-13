@@ -30,7 +30,7 @@ class PagePermissionDecoratorTests(TestCase):
 
         request = SimpleNamespace(
             user=SimpleNamespace(is_authenticated=True, role='upravitelj'),
-            tenant_context=None,
+            tenant_context=SimpleNamespace(role='upravitelj'),
             resolver_match=SimpleNamespace(url_name='blagajna'),
         )
 
@@ -50,7 +50,7 @@ class PagePermissionDecoratorTests(TestCase):
 
         request = SimpleNamespace(
             user=SimpleNamespace(is_authenticated=True, role='upravitelj'),
-            tenant_context=None,
+            tenant_context=SimpleNamespace(role='upravitelj'),
             resolver_match=SimpleNamespace(
                 url_name='blagajna',
                 kwargs={},

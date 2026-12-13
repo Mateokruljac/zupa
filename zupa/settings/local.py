@@ -5,7 +5,7 @@ SHARED_APPS.append('debug_toolbar')
 MIDDLEWARE.insert(1, 'debug_toolbar.middleware.DebugToolbarMiddleware')
 
 DEBUG = environment.bool('DEBUG', default=True)
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = ['localhost', '127.0.0.1', '[::1]', '.localhost', 'testserver']
 SHOW_PUBLIC_IF_NO_TENANT_FOUND = True
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 

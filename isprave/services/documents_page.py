@@ -8,7 +8,7 @@ Nije matična knjiga i nije DMS. Predlošci su statični HTML
 Što predstavlja svaki dio:
 - zadane vrijednosti župe (`zupa`, `zupnik`, `danas`) — header svake isprave
 - pretpopuna s krštenja — jedini automatski izvor iz matice danas
-- preview — GET nakon gumba Pregledaj; ispis je odvojeni POST
+- preview — jednokratni podatci u serverskoj sesiji; ispis je odvojeni POST
 """
 from __future__ import annotations
 
@@ -71,9 +71,9 @@ def build_field_values(request, template: dict, defaults: dict) -> dict:
     for field in template.get('fields') or []:
         prefixed = f'field_{field}'
         if prefixed in request.POST:
-            values[field] = request.POST.get(prefixed, '')
+            values[field] = request.POST.get(prefixed, '')[:2_000]
         elif field in request.POST:
-            values[field] = request.POST.get(field, '')
+            values[field] = request.POST.get(field, '')[:2_000]
     return values
 
 
@@ -116,7 +116,8 @@ def documents_page_context(data: dict, settings: dict, request) -> dict:
 
     GET `tpl` bira predložak; `q` pretražuje krštenja; `record_type` +
     `record_id` pretpopunjava izvadak o krštenju. Preview je GET
-    `preview=1` nakon redirecta iz POST `preview_document`.
+    `preview=1` nakon redirecta iz POST `preview_document`; osjetljiva polja
+    ostaju u serverskoj sesiji i ne ulaze u URL ni pristupne logove.
 
     Args:
         data: Parish dict (krštenja, nakane).
@@ -197,13 +198,19 @@ def _prefill_baptism_fields(data: dict, record_type: str, record_id: str) -> dic
 
 
 def _preview_html(request, data, selected, defaults, prefill) -> str:
-    """HTML pregleda ako je GET preview=1 i predložak odabran; inače prazno."""
+    """HTML jednokratnog pregleda iz serverske sesije."""
     if request.method != 'GET' or request.GET.get('preview') != '1' or not selected:
+        return ''
+    preview = request.session.pop('document_preview', {})
+    if preview.get('template_id') != selected.get('id'):
+        return ''
+    preview_fields = preview.get('fields')
+    if not isinstance(preview_fields, dict):
         return ''
     values = {**defaults, **prefill}
     for field in selected.get('fields') or []:
-        if request.GET.get(field):
-            values[field] = request.GET.get(field)
+        if field in preview_fields:
+            values[field] = str(preview_fields[field])[:2_000]
     if selected['id'] == _INTENTIONS_SCHEDULE_TEMPLATE_ID:
         values['tablica_nakana'] = intentions_table_html(
             data,

@@ -1,6 +1,8 @@
 """Kreira tenant (schema + domena) i po želji korisnika u toj schemi."""
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.db import connection
 from django_tenants.utils import get_public_schema_name, schema_context
 
@@ -78,9 +80,16 @@ class Command(BaseCommand):
     @with_tenant_schema
     def _create_tenant_user(self, email, password):
         from django_multitenant.models import User
+        from pastoral.models import Parish, ParishMembership
+        from pastoral.services.memberships import provision_active_membership
 
         if not password:
             raise CommandError('--password je obavezan uz --email.')
+        candidate = User(email=email)
+        try:
+            validate_password(password, candidate)
+        except ValidationError as error:
+            raise CommandError('Lozinka ne zadovoljava sigurnosna pravila.') from error
         user, created = User.objects.get_or_create(
             email=email,
             defaults={
@@ -98,5 +107,13 @@ class Command(BaseCommand):
         user.is_staff = True
         user.is_superuser = False
         user.save()
+        parish = Parish.objects.order_by('pk').first()
+        if parish is None:
+            parish = Parish.objects.create()
+        provision_active_membership(
+            parish=parish,
+            user=user,
+            role=ParishMembership.Role.PASTOR,
+        )
         action = 'kreiran' if created else 'ažuriran'
         self.stdout.write(f'Korisnik {email} {action} u schemi {connection.schema_name}.')

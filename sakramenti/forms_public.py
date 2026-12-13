@@ -3,6 +3,7 @@ from collections import OrderedDict
 from datetime import date
 
 from django import forms
+from django.core.exceptions import ValidationError
 
 _WIDGET = {'class': 'form-control'}
 
@@ -151,6 +152,11 @@ def compose_wedding_witnesses_line(data: dict) -> str:
 
 
 class PublicFormBase(forms.Form):
+    website = forms.CharField(
+        required=False,
+        label='',
+        widget=forms.HiddenInput(attrs={'autocomplete': 'off', 'tabindex': '-1'}),
+    )
     privacy_consent = forms.BooleanField(
         label='Prihvaćam Politiku privatnosti.',
         required=True,
@@ -170,6 +176,13 @@ class PublicFormBase(forms.Form):
         self._parish_email = parish_email
         self._parish_phone = parish_phone
         super().__init__(*args, **kwargs)
+        for field in self.fields.values():
+            if isinstance(field, forms.EmailField) and field.max_length is None:
+                field.max_length = 254
+            elif isinstance(field, forms.CharField) and field.max_length is None:
+                field.max_length = 2_000
+            if getattr(field, 'max_length', None):
+                field.widget.attrs.setdefault('maxlength', field.max_length)
         self._init_street_field()
         self._reorder_address_fields()
 
@@ -217,6 +230,8 @@ class PublicFormBase(forms.Form):
 
     def clean(self):
         cleaned = super().clean()
+        if cleaned.get('website'):
+            raise ValidationError('Prijavu nije moguće obraditi.')
         street_id = cleaned.get('street_id')
         if street_id == STREET_NOT_LISTED:
             self.add_error('street_id', self._address_not_found_message())

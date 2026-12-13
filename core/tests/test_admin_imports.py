@@ -34,6 +34,7 @@ from core.admin_imports import (
 )
 from liturgija.models import LiturgicalCalendarEntry
 from isprave.models import RegistryAuditEvent
+from pastoral.models import OtpChallenge, ParishMembership, User
 from sakramenti.models import (
     BaptismDetailsHistory,
     FuneralDetailsHistory,
@@ -55,7 +56,13 @@ PROJECT_APP_LABELS = {
     'ured',
     'liturgija',
 }
-EXCLUDED_CALENDAR_MODELS = {LiturgicalCalendarEntry, ParishCalendarEvent}
+EXCLUDED_GENERIC_ADMIN_MODELS = {
+    LiturgicalCalendarEntry,
+    ParishCalendarEvent,
+    OtpChallenge,
+    ParishMembership,
+    User,
+}
 
 
 class AdminImportFormatTests(SimpleTestCase):
@@ -117,6 +124,7 @@ class AdminImportExportRegistrationTests(SimpleTestCase):
             is_staff=True,
             has_perm=lambda *args, **kwargs: True,
         )
+        request.tenant_context = SimpleNamespace(role='zupnik')
         return request
 
     def test_admin_interface_and_default_django_templates_are_used(self):
@@ -333,11 +341,11 @@ class AdminImportExportRegistrationTests(SimpleTestCase):
         self.assertIn('"\\u007b\\u007b" + column + "\\u007d\\u007d"', source)
         self.assertNotIn('"{{" + selected + "}}"', source)
 
-    def test_every_project_model_except_calendars_has_import_export_admin(self):
+    def test_every_non_sensitive_project_model_has_import_export_admin(self):
         for model in apps.get_models():
             if model._meta.app_label not in PROJECT_APP_LABELS:
                 continue
-            if model in EXCLUDED_CALENDAR_MODELS:
+            if model in EXCLUDED_GENERIC_ADMIN_MODELS:
                 continue
             with self.subTest(model=model._meta.label):
                 admin_site = (
@@ -382,6 +390,14 @@ class AdminImportExportRegistrationTests(SimpleTestCase):
             model_admin.get_export_resource_classes(request),
         )
 
+    def test_export_neutralizes_spreadsheet_formula_prefixes(self):
+        resource = resource_class_for_model(Person)()
+        person = Person(given_names='=HYPERLINK("https://example.invalid")')
+
+        exported = resource.export_field(resource.fields['given_names'], person)
+
+        self.assertTrue(exported.startswith("'="))
+
     def test_inspect_endpoint_returns_columns_and_sample_rows(self):
         request = RequestFactory().post(
             '/admin/zupa_vjernici/person/import/inspect/',
@@ -397,6 +413,7 @@ class AdminImportExportRegistrationTests(SimpleTestCase):
             },
         )
         request.user = SimpleNamespace(is_active=True, is_staff=True)
+        request.tenant_context = SimpleNamespace(role='zupnik')
         response = admin.site._registry[Person].inspect_import_file(request)
         payload = json.loads(response.content)
         self.assertEqual(response.status_code, 200)

@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres
+    image: postgres:17.12-alpine
     volumes:
       - zupa_db:/var/lib/postgresql
     environment:
@@ -11,7 +11,7 @@ services:
       - POSTGRES_HOST=${DB_HOST:-db}
 
     ports:
-      - ${DB_PORT:-5432}:5432
+      - 127.0.0.1:${DB_PORT:-5432}:5432
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U ${DB_USER:-zupa}" ]
       interval: 2s
@@ -23,19 +23,26 @@ services:
     restart: unless-stopped
 
   cache:
-    image: redis:6.2-alpine
+    image: redis:7.4.12-alpine
     restart: always
     networks:
       - zupa
     ports:
-      - '${REDIS_PORT:-6379}:6379'
-    command: redis-server --save 20 1 --loglevel warning --requirepass  ${REDIS_PASSWORD:-password}
+      - '127.0.0.1:${REDIS_PORT:-6379}:6379'
+    command: redis-server --save 20 1 --loglevel warning --requirepass ${REDIS_PASSWORD:-password}
     volumes:
       - cache:/data
 
   celery:
     build: .
     image: zupa-web
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
     command: celery -A zupa worker -l info
     volumes:
       - .:/code
@@ -49,8 +56,8 @@ services:
       MAILHOG_SMTP_HOST: mailhog
       MAILHOG_SMTP_PORT: "1025"
       EMAIL_USE_TLS: "False"
-      CELERY_BROKER_URL: redis://:password@cache:6379/0
-      CELERY_RESULT_BACKEND: redis://:password@cache:6379/0
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:-password}@cache:6379/0
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:-password}@cache:6379/0
       CELERY_TASK_ALWAYS_EAGER: "False"
       CACHE_URL: redis://:${REDIS_PASSWORD:-password}@cache:6379/1
       DB_HOST: db
@@ -65,6 +72,13 @@ services:
   celery_beat:
     build: .
     image: zupa-web
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
     command: celery -A zupa beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
     volumes:
       - .:/code
@@ -81,8 +95,8 @@ services:
       MAILHOG_SMTP_HOST: mailhog
       MAILHOG_SMTP_PORT: "1025"
       EMAIL_USE_TLS: "False"
-      CELERY_BROKER_URL: redis://:password@cache:6379/0
-      CELERY_RESULT_BACKEND: redis://:password@cache:6379/0
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:-password}@cache:6379/0
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:-password}@cache:6379/0
       CELERY_TASK_ALWAYS_EAGER: "False"
       CACHE_URL: redis://:${REDIS_PASSWORD:-password}@cache:6379/1
       DB_HOST: db
@@ -97,19 +111,26 @@ services:
   web:
     build: .
     image: zupa-web
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
     command: python manage.py runserver 0.0.0.0:8000
     volumes:
       - .:/code
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${WEB_PORT:-8001}:8000"
     env_file:
       - .env
     environment:
       MAILHOG_SMTP_HOST: mailhog
       MAILHOG_SMTP_PORT: "1025"
       EMAIL_USE_TLS: "False"
-      CELERY_BROKER_URL: redis://:password@cache:6379/0
-      CELERY_RESULT_BACKEND: redis://:password@cache:6379/0
+      CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:-password}@cache:6379/0
+      CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:-password}@cache:6379/0
       CELERY_TASK_ALWAYS_EAGER: "False"
       CACHE_URL: redis://:${REDIS_PASSWORD:-password}@cache:6379/1
       DB_HOST: db
@@ -130,10 +151,10 @@ services:
       - zupa
     restart: unless-stopped
   mailhog:
-    image: 'mailhog/mailhog:latest'
+    image: 'mailhog/mailhog:v1.0.1'
     ports:
-      - ${MAILHOG_SMTP_PORT:-1025}:1025
-      - ${MAILHOG_WEB_PORT:-8025}:8025
+      - 127.0.0.1:${MAILHOG_SMTP_PORT:-1025}:1025
+      - 127.0.0.1:${MAILHOG_WEB_PORT:-8025}:8025
     networks:
       - zupa
 networks:

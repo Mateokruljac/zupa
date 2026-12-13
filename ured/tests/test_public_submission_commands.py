@@ -59,9 +59,13 @@ class PublicSubmissionCommandTests(SimpleTestCase):
         save.assert_called_once_with()
         create_audit.assert_called_once()
         audit_kwargs = create_audit.call_args.kwargs
-        self.assertEqual(audit_kwargs['action'], 'create')
+        self.assertEqual(audit_kwargs['event_type'], 'public_submission.create')
         self.assertEqual(audit_kwargs['target_status'], 'nova')
-        self.assertEqual(audit_kwargs['metadata']['source'], 'test_portal')
+        self.assertEqual(audit_kwargs['channel'], 'test_portal')
+        self.assertEqual(
+            audit_kwargs['metadata']['command'],
+            'save_public_submission',
+        )
 
     @patch('ured.services.public_submission_commands._transition_for_target')
     @patch('ured.services.public_submission_commands.PublicSubmission.objects.select_for_update')
@@ -112,7 +116,7 @@ class PublicSubmissionCommandTests(SimpleTestCase):
                 source='django_admin',
             )
 
-    @patch('ured.services.public_submission_commands.WorkflowAuditEvent.objects.create')
+    @patch('ured.services.public_submission_commands.record_business_event')
     @patch('ured.services.public_submission_commands.PublicSubmission.objects.select_for_update')
     def test_business_update_preserves_notification_delivery_state(
         self,

@@ -8,7 +8,10 @@ from core.models import (
     Settings,
     WorkflowAuditEvent,
 )
-from pastoral.admin_mixins import ParishTechnicalAdminMixin
+from pastoral.admin_mixins import (
+    ParishTechnicalAdminMixin,
+    tenant_admin_request_allowed,
+)
 from core.admin_imports import enable_app_model_import_export
 from core.admin_filters import DateRangeFieldListFilter
 
@@ -50,7 +53,7 @@ class WorkflowAuditEventAdmin(ParishTechnicalAdminMixin, admin.ModelAdmin):
         return False
 
     def has_change_permission(self, request, obj=None):
-        return bool(request.user.is_active and request.user.is_staff)
+        return tenant_admin_request_allowed(request)
 
     def has_delete_permission(self, request, obj=None):
         return False

@@ -14,9 +14,13 @@ from admin_interface.models import Theme
 from core.admin_imports import enable_app_model_import_export
 from core.admin_filters import DateRangeFieldListFilter
 
-from pastoral.admin_mixins import ParishTechnicalAdminMixin
+from pastoral.admin_mixins import (
+    ParishTechnicalAdminMixin,
+    tenant_admin_request_allowed,
+)
 from django_multitenant.schema import with_tenant_schema
-from pastoral.models import Parish, User
+from pastoral.models import OtpChallenge, Parish, ParishMembership, User
+from core.models import OPEN_ENDED_VALID_TO
 from pastoral.services.permissions import (
     NAV_PAGES,
     settings_with_sidebar_visibility,
@@ -132,7 +136,7 @@ class AdminUserCreationForm(forms.ModelForm):
 
     class Meta:
         model = User
-        fields = ('email', 'name', 'role', 'is_active', 'is_staff')
+        fields = ('email', 'name', 'role')
 
     def clean_password2(self):
         password1 = self.cleaned_data.get('password1')
@@ -157,7 +161,10 @@ class AdminUserChangeForm(forms.ModelForm):
 
     class Meta:
         model = User
-        fields = '__all__'
+        fields = (
+            'name', 'role', 'address',
+            'phone_number', 'date_of_birth', 'password',
+        )
 
     def clean_password(self):
         return self.initial.get('password')
@@ -166,7 +173,24 @@ class AdminUserChangeForm(forms.ModelForm):
 @admin.register(User)
 class UserAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
+        if not obj.is_platform_owner and obj.role in {'zupnik', 'upravitelj'}:
+            obj.is_staff = True
+        if not obj.is_platform_owner:
+            obj.is_superuser = False
         super().save_model(request, obj, form, change)
+        parish = request.tenant_context.parish
+        membership, created = ParishMembership.objects.get_or_create(
+            parish=parish,
+            user=obj,
+            date_to=OPEN_ENDED_VALID_TO,
+            defaults={
+                'role': obj.role,
+                'status': ParishMembership.Status.ACTIVE,
+            },
+        )
+        if not created and membership.role != obj.role:
+            membership.role = obj.role
+            membership.save(update_fields=['role', 'updated_at'])
         record_business_event(
             instance=obj,
             event_type='user.update' if change else 'user.create',
@@ -184,30 +208,15 @@ class UserAdmin(admin.ModelAdmin):
     model = User
     ordering = ('email',)
     search_fields = ('email', 'name', 'phone_number')
-    list_filter = (
-        'role', 'is_active', 'is_staff', 'is_superuser', 'is_platform_owner',
-        ('last_login', DateRangeFieldListFilter),
-    )
+    list_filter = ('role', ('last_login', DateRangeFieldListFilter))
     list_display = (
-        'email', 'name', 'role', 'is_active', 'is_staff',
-        'is_platform_owner', 'last_login',
+        'email', 'name', 'role', 'last_login',
     )
     list_per_page = 20
-    readonly_fields = ('id', 'last_login', 'is_superuser', 'is_platform_owner')
+    readonly_fields = ('id', 'last_login')
     fieldsets = (
-        ('Identitet', {'fields': ('id', 'email', 'password', 'name', 'role')}),
+        ('Identitet', {'fields': ('id', 'password', 'name', 'role')}),
         ('Kontakt', {'fields': ('address', 'phone_number', 'date_of_birth')}),
-        ('Pristup Django administraciji', {
-            'fields': (
-                'is_active', 'is_staff', 'is_superuser', 'is_platform_owner',
-                'groups', 'user_permissions',
-            ),
-            'description': (
-                'Staff status otvara tehničku administraciju župe '
-                '(periodična konfiguracija). Platform owner postavlja se samo '
-                'iz public control-plane procesa.'
-            ),
-        }),
         ('Aktivnost', {'fields': ('last_login',)}),
     )
     add_fieldsets = (
@@ -215,31 +224,50 @@ class UserAdmin(admin.ModelAdmin):
             'classes': ('wide',),
             'fields': (
                 'email', 'name', 'role', 'password1', 'password2',
-                'is_active', 'is_staff', 'groups', 'user_permissions',
             ),
         }),
     )
 
     def has_module_permission(self, request):
-        return bool(request.user.is_active and request.user.is_staff)
+        return tenant_admin_request_allowed(request)
 
     def has_view_permission(self, request, obj=None):
-        return bool(request.user.is_active and request.user.is_staff)
+        if not tenant_admin_request_allowed(request):
+            return False
+        if obj is None:
+            return True
+        return ParishMembership.objects.filter(
+            parish=request.tenant_context.parish,
+            user=obj,
+            date_to=OPEN_ENDED_VALID_TO,
+        ).exists()
 
     def has_add_permission(self, request):
-        return bool(request.user.is_active and request.user.is_staff)
+        return tenant_admin_request_allowed(request)
 
     def has_change_permission(self, request, obj=None):
-        return bool(request.user.is_active and request.user.is_staff)
+        return self.has_view_permission(request, obj)
 
     def has_delete_permission(self, request, obj=None):
-        return bool(
-            request.user.is_active
-            and getattr(request.user, 'is_platform_owner', False)
-        )
+        return False
+
+    def get_queryset(self, request):
+        queryset = super().get_queryset(request)
+        if not tenant_admin_request_allowed(request):
+            return queryset.none()
+        member_ids = ParishMembership.objects.filter(
+            parish=request.tenant_context.parish,
+            date_to=OPEN_ENDED_VALID_TO,
+            status__in=(
+                ParishMembership.Status.ACTIVE,
+                ParishMembership.Status.SUSPENDED,
+            ),
+        ).values_list('user_id', flat=True)
+        return queryset.filter(pk__in=member_ids)
 
 
 enable_app_model_import_export(
     *apps.get_app_config('pastoral').get_models(),
     User,
+    excluded=(User, ParishMembership, OtpChallenge),
 )

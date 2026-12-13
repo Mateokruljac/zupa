@@ -9,7 +9,10 @@ from isprave.models import (
     RegisterTemplateVersion,
     RegistryAuditEvent,
 )
-from pastoral.admin_mixins import ProtectedReferenceAdminMixin
+from pastoral.admin_mixins import (
+    ProtectedReferenceAdminMixin,
+    tenant_admin_request_allowed,
+)
 
 
 @admin.register(RegisterTemplate)
@@ -76,7 +79,7 @@ class RegistryAuditEventAdmin(ProtectedReferenceAdminMixin, admin.ModelAdmin):
         return False
 
     def has_change_permission(self, request, obj=None):
-        return bool(request.user.is_active and request.user.is_staff)
+        return tenant_admin_request_allowed(request)
 
 
 enable_app_model_import_export(*apps.get_app_config('isprave').get_models())
