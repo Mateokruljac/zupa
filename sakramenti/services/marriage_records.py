@@ -441,10 +441,12 @@ def reconcile_wedding_records(parish: Parish, wedding_records: list[dict]) -> No
         wedding_event = _synchronize_wedding(parish, wedding_record)
         retained_event_ids.append(wedding_event.id)
 
-    removed_events = SacramentalEvent.objects.filter(
-        parish=parish,
-        event_type=SacramentalEvent.EventType.MARRIAGE,
-    ).exclude(id__in=retained_event_ids)
+    removed_events = exclude_family_card_events(
+        SacramentalEvent.objects.filter(
+            parish=parish,
+            event_type=SacramentalEvent.EventType.MARRIAGE,
+        ).exclude(id__in=retained_event_ids)
+    )
     for removed_event in removed_events.exclude(
         status=SacramentalEvent.Status.CANCELLED
     ):

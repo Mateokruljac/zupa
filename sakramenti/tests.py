@@ -4,15 +4,34 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import RequestFactory, SimpleTestCase
+from django_tenants.test.cases import TenantTestCase
 from isprave.forms import (
     BaptismRegistryForm,
     FuneralRegistryForm,
     MarriageRegistryForm,
     RegistryBookForm,
 )
-from isprave.models import RegisterBook
+from isprave.models import RegisterBook, RegisterEntry
+from isprave.services.register_book_records import reconcile_register_books
 from isprave.services.registry_books import REGISTRY_TYPE_PRESENTATION
-from sakramenti.models import BaptismDetails, FuneralDetails, MarriageDetails
+from pastoral.models import Parish
+from core.workflows import perform_transition
+from sakramenti.models import (
+    BaptismDetails,
+    EventParticipant,
+    FuneralDetails,
+    MarriageDetails,
+    SacramentalEvent,
+)
+from sakramenti.services.baptism_records import (
+    _baptism_detail_values,
+    reconcile_baptism_records,
+    synchronize_baptism_record,
+)
+from sakramenti.services.family_card_sacraments import (
+    family_card_public_identifier,
+    sync_family_card_sacraments,
+)
 from sakramenti.page_actions import (
     _anointing_payload,
     _baptism_payload,
@@ -21,9 +40,9 @@ from sakramenti.page_actions import (
     handle_formation_action,
     handle_sacrament_action,
 )
-from sakramenti.services.baptism_records import _baptism_detail_values
 from sakramenti.services.funeral_records import _funeral_detail_values
 from sakramenti.services.marriage_records import _marriage_detail_values
+from zupa_vjernici.models import Person
 
 
 def valid_baptism_form_data(**overrides):
@@ -455,3 +474,109 @@ class MarriageContentHashTests(SimpleTestCase):
         self.assertEqual(first_hash, record.calculate_content_hash())
         record.notes = 'Dispenza'
         self.assertNotEqual(first_hash, record.calculate_content_hash())
+
+
+class BaptismRegisterTemplateBindingTests(TenantTestCase):
+    """Demo reset reconciles books before baptisms; entries must follow the book."""
+
+    @classmethod
+    def setup_tenant(cls, tenant):
+        tenant.name = 'Baptism register sync test'
+
+    def setUp(self):
+        self.parish = Parish.objects.create(
+            slug='baptism-sync-zupa',
+            settings={'name': 'Testna župa'},
+            data={},
+        )
+
+    def test_sync_uses_existing_book_template_after_reconcile(self):
+        reconcile_register_books(
+            self.parish,
+            [{
+                'id': 'rk-baptism',
+                'type': 'krštenja',
+                'title': 'Knjiga krštenih',
+                'status': 'u župi',
+                'years': [2024],
+            }],
+        )
+        register_book = RegisterBook.objects.get(
+            parish=self.parish,
+            public_identifier='rk-baptism',
+        )
+        self.assertIsNotNone(register_book.template_version_id)
+
+        synchronize_baptism_record(
+            self.parish,
+            {
+                'id': 'b1',
+                'childName': 'Ana Horvat',
+                'baptismDate': '2024-05-12',
+                'baptismPlace': 'Zagreb',
+                'registryNo': '2024/1',
+                'parents': 'Ivan Horvat, Marija Horvat',
+                'godparents': 'Petra Marić',
+                'celebrant': 'vlč. Marko',
+            },
+        )
+
+        register_entry = RegisterEntry.objects.get(event__public_identifier='b1')
+        self.assertEqual(
+            register_entry.template_version_id,
+            register_book.template_version_id,
+        )
+        self.assertEqual(RegisterBook.objects.filter(parish=self.parish).count(), 1)
+
+
+class FamilyCardStubReconciliationTests(TenantTestCase):
+    @classmethod
+    def setup_tenant(cls, tenant):
+        tenant.name = 'Family card stub test'
+
+    def setUp(self):
+        self.parish = Parish.objects.create(slug='family-card-stub')
+        self.person = Person.objects.create(
+            parish=self.parish,
+            given_names='Ivo',
+            surname='Horvat',
+        )
+        self.stub = SacramentalEvent.objects.create(
+            parish=self.parish,
+            event_type=SacramentalEvent.EventType.BAPTISM,
+            public_identifier=family_card_public_identifier(
+                self.person.pk,
+                SacramentalEvent.EventType.BAPTISM,
+            ),
+            status=SacramentalEvent.Status.LEGACY_IMPORTED,
+            source=SacramentalEvent.Source.LEGACY_IMPORT,
+        )
+        EventParticipant.objects.create(
+            parish=self.parish,
+            event=self.stub,
+            person=self.person,
+            role=EventParticipant.Role.RECIPIENT,
+            historical_name='Ivo Horvat',
+        )
+
+    def test_baptism_reconcile_keeps_family_card_stubs(self):
+        reconcile_baptism_records(self.parish, [])
+        self.stub.refresh_from_db()
+        self.assertEqual(
+            self.stub.status,
+            SacramentalEvent.Status.LEGACY_IMPORTED,
+        )
+
+    def test_sync_reopens_cancelled_stub_instead_of_inserting_another(self):
+        perform_transition(
+            self.stub,
+            'cancel',
+            metadata={'source': 'test'},
+        )
+        sync_family_card_sacraments(self.person, self.parish, ['krštenje'])
+        events = SacramentalEvent.objects.filter(
+            parish=self.parish,
+            public_identifier=self.stub.public_identifier,
+        )
+        self.assertEqual(events.count(), 1)
+        self.assertEqual(events.get().status, SacramentalEvent.Status.DRAFT)

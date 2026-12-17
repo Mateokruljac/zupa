@@ -1,8 +1,8 @@
 """
-Župno vijeće i osnivački dekret ↔ camelCase dict stranice Vijeća.
+Župno vijeće ↔ camelCase dict stranice Vijeća.
 
 `Council` je SCD1 (jedan red po vrsti u župi). Članstvo je SCD2 i veže se
-na `Person` kad ime to dopušta. Osnivački dekret nije spremište datoteka.
+na `Person` kad ime to dopušta.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from core.utils import (
     _iso_or_empty as iso_or_empty,
     _parse_iso_date as parse_iso_date,
 )
-from ured.models import Council, CouncilMembership, ParishFoundingDecree
+from ured.models import Council, CouncilMembership
 from zupa_vjernici.services.person_identity import find_or_create_person
 from django_multitenant.schema import with_tenant_schema
 
@@ -45,17 +45,6 @@ def council_as_legacy_record(council: Council) -> dict:
         'lastMeeting': iso_or_empty(council.last_meeting_on),
         'nextMeeting': iso_or_empty(council.next_meeting_on),
         'members': members,
-    }
-
-
-def decree_as_legacy_record(decree: ParishFoundingDecree | None) -> dict:
-    if decree is None:
-        return {}
-    return {
-        'name': decree.official_name or '',
-        'established': decree.established_text or '',
-        'territory': decree.territory or '',
-        'decreeRef': decree.decree_reference or '',
     }
 
 
@@ -125,20 +114,4 @@ def sync_council_from_legacy(parish, council_type: str, payload) -> None:
         )
     close_current_scd2_rows(
         council.memberships.exclude(public_identifier__in=keep_identifiers),
-    )
-
-
-@with_tenant_schema
-def sync_founding_decree_from_legacy(parish, payload) -> None:
-    if not isinstance(payload, dict) or not payload:
-        ParishFoundingDecree.objects.filter(parish=parish).delete()
-        return
-    ParishFoundingDecree.objects.update_or_create(
-        parish=parish,
-        defaults={
-            'official_name': str(payload.get('name') or ''),
-            'established_text': str(payload.get('established') or ''),
-            'territory': str(payload.get('territory') or ''),
-            'decree_reference': str(payload.get('decreeRef') or ''),
-        },
     )

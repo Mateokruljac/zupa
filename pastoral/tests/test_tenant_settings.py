@@ -75,6 +75,16 @@ class TenantSettingsServiceTests(TenantTestCase):
         self.assertEqual(self.parish.settings['name'], 'Stari naziv')
         self.assertEqual(Settings.load_platform_color(), appearance_before)
 
+    def test_lukno_default_is_stored_with_parish_settings(self):
+        updated = self.service.save({'luknoDefaultAmount': 150})
+
+        self.parish.refresh_from_db()
+        self.assertEqual(self.parish.settings['luknoDefaultAmount'], 150)
+        self.assertEqual(updated['luknoDefaultAmount'], 150)
+
+        with self.assertRaises(ValidationError):
+            self.service.save({'luknoDefaultAmount': -1})
+
     def test_appearance_endpoint_cannot_write_identity_or_future_secrets(self):
         appearance_before = Settings.load_platform_color()
 

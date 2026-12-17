@@ -1,6 +1,6 @@
 """Operativni zapisi župnog ureda.
 
-Kalendar, zadaci, javne prijave, vijeća i osnivački dekret.
+Kalendar, zadaci, javne prijave i vijeća.
 Prava korisnika nisu ovdje — Django groups i `ParishMembership`.
 Dokumenti ostaju otvoreno pitanje (`DocumentBinding` nije DMS).
 """
@@ -113,22 +113,6 @@ class PublicSubmission(FCTA):
         unique_together = [('parish', 'public_identifier')]
 
 
-class Announcement(FCTA):
-    parish = models.ForeignKey(
-        'pastoral.Parish',
-        on_delete=models.CASCADE,
-        related_name='announcements',
-    )
-    public_identifier = models.CharField(max_length=64, db_index=True)
-    title = models.CharField(max_length=255, blank=True)
-    body = models.TextField(blank=True)
-    announced_at = models.CharField(max_length=64, blank=True)
-    payload = models.JSONField(default=dict, blank=True)
-
-    class Meta:
-        unique_together = [('parish', 'public_identifier')]
-
-
 class Council(SCD1):
     """Župno pastoralno ili ekonomsko vijeće.
 
@@ -200,32 +184,6 @@ class CouncilMembership(SCD2):
         )
         verbose_name = 'Članstvo u vijeću'
         verbose_name_plural = 'Članstva u vijeću'
-
-
-class ParishFoundingDecree(SCD1):
-    """Kanonski identitet župe (naziv, teritorij, referenca dekreta).
-
-    Nije DMS i ne drži datoteke. Pitanje spremanja isprava ostaje otvoreno.
-    """
-
-    unified_key_origin_fields = ('parish_id',)
-
-    parish = models.OneToOneField(
-        'pastoral.Parish',
-        on_delete=models.CASCADE,
-        related_name='founding_decree',
-    )
-    official_name = models.CharField(max_length=220, blank=True)
-    established_text = models.CharField(max_length=80, blank=True)
-    territory = models.CharField(max_length=255, blank=True)
-    decree_reference = models.CharField(max_length=255, blank=True)
-
-    class Meta:
-        verbose_name = 'Osnivački dekret župe'
-        verbose_name_plural = 'Osnivački dekreti župa'
-
-    def __str__(self):
-        return self.official_name or str(self.parish_id)
 
 
 class DocumentBinding(FCTA):

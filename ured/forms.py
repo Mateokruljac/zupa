@@ -73,6 +73,15 @@ class ParishSettingsForm(forms.Form):
         help_text='Služi samo kao početna vrijednost i može se promijeniti pri unosu.',
         widget=forms.NumberInput(attrs={**_WIDGET, 'min': '0', 'step': '0.01'}),
     )
+    lukno_default_amount = forms.DecimalField(
+        label='Zadani iznos lukna (€)',
+        max_digits=10,
+        decimal_places=2,
+        min_value=0,
+        required=False,
+        help_text='Koristi se kad obitelj za tu godinu nema vlastiti iznos.',
+        widget=forms.NumberInput(attrs={**_WIDGET, 'min': '0', 'step': '0.01'}),
+    )
 
 
 class TaskForm(forms.Form):

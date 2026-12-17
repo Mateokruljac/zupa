@@ -23,13 +23,10 @@ from isprave.models import (
     RegisterBook,
     RegisterBookYear,
     RegisterEntry,
-    RegisterTemplate,
     RegisterTemplateVersion,
     RegistryAuditEvent,
 )
 
-
-LEGACY_BAPTISM_TEMPLATE_CODE = 'legacy-baptism-compatibility'
 
 def parse_iso_date(raw_value) -> date | None:
     if not raw_value:
@@ -155,37 +152,20 @@ def _baptism_detail_values(baptism_record: dict) -> dict:
 
 @with_tenant_schema
 def get_compatibility_template_version() -> RegisterTemplateVersion:
-    template, _ = RegisterTemplate.objects.get_or_create(
-        code=LEGACY_BAPTISM_TEMPLATE_CODE,
-        defaults={
-            'event_type': SacramentalEvent.EventType.BAPTISM,
-            'name': 'Kompatibilni predložak postojećih zapisa krštenja',
-            'owner_scope': RegisterTemplate.OwnerScope.SYSTEM,
-            'is_official': False,
-            'is_active': True,
-        },
+    """Return the shared baptism register compatibility template.
+
+    Must match ``isprave.services.register_book_records._template_version_for_registry_type``
+    so books created via reconcile and via baptism sync share one binding.
+    """
+    from isprave.services.register_book_records import (
+        _template_version_for_registry_type,
     )
-    template_version, _ = RegisterTemplateVersion.objects.get_or_create(
-        template=template,
-        version_number=1,
-        defaults={
-            'status': RegisterTemplateVersion.Status.PUBLISHED,
-            'effective_from': timezone.localdate(),
-            'published_at': timezone.now(),
-            'field_schema': [
-                {'code': 'recipient', 'label': 'Krštenik', 'source': 'participant:recipient'},
-                {'code': 'parents', 'label': 'Roditelji', 'source': 'participant:parent'},
-                {'code': 'godparents', 'label': 'Kumovi', 'source': 'participant:godparent'},
-                {'code': 'minister', 'label': 'Slavitelj', 'source': 'event:minister_name'},
-            ],
-            'validation_schema': {
-                'compatibility_only': True,
-                'official_form_approved': False,
-            },
-            'terminology': {'event': 'Krštenje', 'recipient': 'Krštenik'},
-            'print_configuration': {'enabled': False},
-        },
+
+    template_version = _template_version_for_registry_type(
+        RegisterBook.RegistryType.BAPTISMS,
     )
+    if template_version is None:
+        raise RuntimeError('Nije moguće pripremiti predložak knjige krštenja.')
     return template_version
 
 
@@ -216,15 +196,28 @@ def _create_or_find_register_book(
         'title': 'Uvezeni postojeći zapisi krštenja',
         'notes': 'Privremena knjiga nastala sigurnom migracijom postojećih zapisa.',
     }
-    register_book = RegisterBook.objects.filter(
-        parish=parish,
-        template_version__template__event_type=SacramentalEvent.EventType.BAPTISM,
-    ).first()
+    register_book = (
+        RegisterBook.objects.filter(
+            parish=parish,
+            registry_type=RegisterBook.RegistryType.BAPTISMS,
+        )
+        .exclude(status=RegisterBook.Status.ARCHIVED)
+        .select_related('template_version')
+        .first()
+        or RegisterBook.objects.filter(
+            parish=parish,
+            template_version__template__event_type=SacramentalEvent.EventType.BAPTISM,
+        )
+        .exclude(status=RegisterBook.Status.ARCHIVED)
+        .select_related('template_version')
+        .first()
+    )
     if register_book is None:
         available_years = _book_years_from_legacy_data(parish, legacy_book)
         register_book = RegisterBook.objects.create(
             parish=parish,
             template_version=template_version,
+            registry_type=RegisterBook.RegistryType.BAPTISMS,
             title=legacy_book.get('title') or 'Knjiga krštenih',
             year_from=min(available_years) if available_years else None,
             year_until=max(available_years) if available_years else None,
@@ -375,11 +368,14 @@ def _synchronize_register_entry(
         entry_number = None
 
     if register_entry is None:
+        # Entries must bind to the book's template version (see RegisterEntry
+        # validation). Prefer the book over any caller-supplied fallback.
+        entry_template_version = register_book.template_version or template_version
         register_entry = RegisterEntry.objects.create(
             parish=parish,
             register_book_year=register_book_year,
             event=event,
-            template_version=template_version,
+            template_version=entry_template_version,
             entry_number=entry_number,
             entry_reference=entry_reference,
             page_number=str(baptism_record.get('physicalPage') or ''),
@@ -432,6 +428,9 @@ def synchronize_baptism_record(
     register_book = _create_or_find_register_book(
         parish, template_version
     )
+    # An existing book (e.g. from reconcile_register_books) may already bind a
+    # different compatibility template; entries must follow the book.
+    template_version = register_book.template_version or template_version
     event = SacramentalEvent.objects.filter(
         parish=parish,
         event_type=SacramentalEvent.EventType.BAPTISM,
@@ -581,9 +580,11 @@ def reconcile_baptism_records(
         synchronized_count += 1
 
     cancelled_count = 0
-    linked_identifiers = SacramentalEvent.objects.filter(
-        parish=parish,
-        event_type=SacramentalEvent.EventType.BAPTISM,
+    linked_identifiers = exclude_family_card_events(
+        SacramentalEvent.objects.filter(
+            parish=parish,
+            event_type=SacramentalEvent.EventType.BAPTISM,
+        )
     ).values_list('public_identifier', flat=True)
     for source_identifier in linked_identifiers:
         if source_identifier in active_identifiers:

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from core.workflows import perform_transition
 from sakramenti.models import EventParticipant, SacramentalEvent
 from django_multitenant.schema import with_tenant_schema
 
@@ -128,20 +129,7 @@ def sync_family_card_sacraments(person, parish, labels) -> None:
     for event_type in wanted_types:
         if event_type in existing:
             continue
-        event = SacramentalEvent.objects.create(
-            parish=parish,
-            event_type=event_type,
-            public_identifier=family_card_public_identifier(person.pk, event_type),
-            status=SacramentalEvent.Status.LEGACY_IMPORTED,
-            source=SacramentalEvent.Source.LEGACY_IMPORT,
-        )
-        EventParticipant.objects.create(
-            parish=parish,
-            event=event,
-            person=person,
-            role=EventParticipant.Role.RECIPIENT,
-            historical_name=str(person),
-        )
+        _ensure_family_card_stub(person, parish, event_type)
     for event_type, event in existing.items():
         if event_type in wanted_types:
             continue
@@ -156,3 +144,45 @@ def sync_family_card_sacraments(person, parish, labels) -> None:
             continue
         EventParticipant.objects.filter(event=event).delete()
         event.delete()
+
+
+def _ensure_family_card_stub(person, parish, event_type: str) -> None:
+    """Otvori kartonski stub ili ponovno upotrijebi red s istim identifikatorom.
+
+    Usklađivanje matice poništava događaje kojih nema u knjizi, ali jedinstveni
+    ključ i dalje drži poništeni red. Novi insert s istim
+    ``family-card:{osoba}:{vrsta}`` tada padne.
+    """
+    public_identifier = family_card_public_identifier(person.pk, event_type)
+    event = SacramentalEvent.objects.filter(
+        parish=parish,
+        event_type=event_type,
+        public_identifier=public_identifier,
+    ).first()
+    if event is None:
+        event = SacramentalEvent.objects.create(
+            parish=parish,
+            event_type=event_type,
+            public_identifier=public_identifier,
+            status=SacramentalEvent.Status.LEGACY_IMPORTED,
+            source=SacramentalEvent.Source.LEGACY_IMPORT,
+        )
+    elif event.status == SacramentalEvent.Status.CANCELLED:
+        event = perform_transition(
+            event,
+            'reopen',
+            metadata={'source': 'family_card'},
+        )
+    if EventParticipant.objects.filter(
+        event=event,
+        person=person,
+        role=EventParticipant.Role.RECIPIENT,
+    ).exists():
+        return
+    EventParticipant.objects.create(
+        parish=parish,
+        event=event,
+        person=person,
+        role=EventParticipant.Role.RECIPIENT,
+        historical_name=str(person),
+    )

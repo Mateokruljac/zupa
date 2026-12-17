@@ -11,6 +11,7 @@ from pastoral.fixtures.demo_data import DEMO_PARISH_DATA
 from pastoral.services.tenant_settings import (
     DEFAULT_TENANT_SETTINGS,
     TenantSettingsService,
+    parse_operational_amount,
 )
 from django_multitenant.schema import with_tenant_schema
 
@@ -316,6 +317,9 @@ class ParishDataService:
             save_operational_collections(self.parish, demo_data)
             self.parish.data = {}
             self.parish.settings = DEFAULT_SETTINGS.copy()
+            self.parish.settings['luknoDefaultAmount'] = parse_operational_amount(
+                demo_data.get('luknoDefaultAmount', 0),
+            )
             self.parish.save()
         return baptism_records
 

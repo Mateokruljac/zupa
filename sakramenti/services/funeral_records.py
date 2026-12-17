@@ -364,10 +364,12 @@ def reconcile_funeral_records(parish: Parish, funeral_records: list[dict]) -> No
         funeral_event = _synchronize_funeral(parish, funeral_record)
         retained_event_ids.append(funeral_event.id)
 
-    removed_events = SacramentalEvent.objects.filter(
-        parish=parish,
-        event_type=SacramentalEvent.EventType.FUNERAL,
-    ).exclude(id__in=retained_event_ids)
+    removed_events = exclude_family_card_events(
+        SacramentalEvent.objects.filter(
+            parish=parish,
+            event_type=SacramentalEvent.EventType.FUNERAL,
+        ).exclude(id__in=retained_event_ids)
+    )
     for removed_event in removed_events.exclude(
         status=SacramentalEvent.Status.CANCELLED
     ):

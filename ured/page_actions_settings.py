@@ -37,6 +37,9 @@ def _updated_parish_settings(
         'defaultMassIntentionStipend': float(
             cleaned_form_data.get('default_mass_intention_stipend') or 0
         ),
+        'luknoDefaultAmount': float(
+            cleaned_form_data.get('lukno_default_amount') or 0
+        ),
     })
     return updated_parish_settings
 

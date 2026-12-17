@@ -9,7 +9,6 @@ Nove poslovne kolone ne smiju ići u `payload`.
 from __future__ import annotations
 
 import copy
-from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -22,7 +21,6 @@ from core.models import close_current_scd2_rows
 from pastoral.models import Parish
 from financije.models import (
     CashbookEntry,
-    FinanceSettings,
     Invoice,
     ParishDebt,
 )
@@ -55,8 +53,6 @@ from pastoral.services.resource_availability import (
     reserve_pastoral_visit,
 )
 from ured.services.office_records import (
-    announcement_as_legacy_record,
-    announcement_field_defaults_from_legacy,
     calendar_event_as_legacy_record,
     calendar_event_field_defaults_from_legacy,
     office_task_as_legacy_record,
@@ -65,20 +61,16 @@ from ured.services.office_records import (
     public_submission_field_defaults_from_legacy,
 )
 from ured.models import (
-    Announcement,
     Council,
     CouncilMembership,
     DocumentBinding,
     OfficeTask,
     ParishCalendarEvent,
-    ParishFoundingDecree,
     PublicSubmission,
 )
 from ured.services.council_records import (
     council_as_legacy_record,
-    decree_as_legacy_record,
     sync_council_from_legacy,
-    sync_founding_decree_from_legacy,
 )
 from zupa_vjernici.models import Household, HouseholdMembership, PastoralVisit, Street
 from zupa_vjernici.services.street_records import (
@@ -464,15 +456,15 @@ def _save_financial_collections(parish: Parish, parish_data: dict) -> None:
         defaults_from_legacy=cashbook_field_defaults_from_legacy,
     )
 
-    lukno_raw = parish_data.get('luknoDefaultAmount', 0)
-    try:
-        lukno_amount = Decimal(str(lukno_raw or 0))
-    except (InvalidOperation, TypeError, ValueError):
-        lukno_amount = Decimal('0')
-    FinanceSettings.objects.update_or_create(
-        parish=parish,
-        defaults={'lukno_default_amount': lukno_amount},
-    )
+    if 'luknoDefaultAmount' in parish_data:
+        from pastoral.services.tenant_settings import parse_operational_amount
+
+        stored_settings = dict(parish.settings or {})
+        stored_settings['luknoDefaultAmount'] = parse_operational_amount(
+            parish_data.get('luknoDefaultAmount'),
+        )
+        parish.settings = stored_settings
+        parish.save(update_fields=['settings', 'updated_at'])
 
 
 @with_tenant_schema
@@ -548,10 +540,6 @@ def _load_office_collections(parish: Parish) -> dict:
             public_submission_as_legacy_record(submission)
             for submission in PublicSubmission.objects.filter(parish=parish)
         ],
-        'announcements': [
-            announcement_as_legacy_record(announcement)
-            for announcement in Announcement.objects.filter(parish=parish)
-        ],
         'docBindings': _payloads_from_queryset(
             DocumentBinding.objects.filter(parish=parish)
         ),
@@ -570,15 +558,15 @@ def _load_office_collections(parish: Parish) -> dict:
             office_data['pastoralCouncil'] = payload
         elif council.council_type == Council.CouncilType.ECONOMIC:
             office_data['economicCouncil'] = payload
-    founding_decree = ParishFoundingDecree.objects.filter(
-        parish=parish
-    ).first()
-    office_data['parishDecree'] = decree_as_legacy_record(founding_decree)
     return office_data
 
 
 def _load_financial_collections(parish: Parish) -> dict:
-    finance_settings = FinanceSettings.objects.filter(parish=parish).first()
+    stored_settings = parish.settings or {}
+    try:
+        lukno_default_amount = float(stored_settings.get('luknoDefaultAmount') or 0)
+    except (TypeError, ValueError):
+        lukno_default_amount = 0
     return {
         'parishDebts': [
             parish_debt_as_legacy_record(debt)
@@ -592,11 +580,7 @@ def _load_financial_collections(parish: Parish) -> dict:
             cashbook_as_legacy_record(entry)
             for entry in CashbookEntry.objects.filter(parish=parish)
         ],
-        'luknoDefaultAmount': float(
-            finance_settings.lukno_default_amount
-            if finance_settings is not None
-            else 0
-        ),
+        'luknoDefaultAmount': lukno_default_amount,
     }
 
 
@@ -772,10 +756,6 @@ def _save_office_collections(parish: Parish, parish_data: dict) -> None:
             'publicSubmissions', PublicSubmission, 'ps',
             public_submission_field_defaults_from_legacy,
         ),
-        (
-            'announcements', Announcement, 'ann',
-            announcement_field_defaults_from_legacy,
-        ),
     )
     for data_key, model, id_prefix, defaults_from_legacy in collection_savers:
         _replace_typed_collection(
@@ -800,10 +780,6 @@ def _save_office_collections(parish: Parish, parish_data: dict) -> None:
         parish,
         Council.CouncilType.ECONOMIC,
         parish_data.get('economicCouncil'),
-    )
-    sync_founding_decree_from_legacy(
-        parish,
-        parish_data.get('parishDecree'),
     )
 
 

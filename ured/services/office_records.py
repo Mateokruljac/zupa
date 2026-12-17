@@ -9,7 +9,6 @@ from core.utils import (
     _parse_iso_time as _parse_time,
 )
 from ured.models import (
-    Announcement,
     OfficeTask,
     ParishCalendarEvent,
     PublicSubmission,
@@ -62,24 +61,6 @@ def calendar_event_field_defaults_from_legacy(record: dict) -> dict:
         'event_type': str(record.get('type') or ''),
         'owner': str(record.get('owner') or ''),
         'notes': str(record.get('notes') or ''),
-        'payload': {},
-    }
-
-
-def announcement_as_legacy_record(announcement: Announcement) -> dict:
-    return {
-        'id': announcement.public_identifier,
-        'title': announcement.title or '',
-        'body': announcement.body or '',
-        'at': announcement.announced_at or '',
-    }
-
-
-def announcement_field_defaults_from_legacy(record: dict) -> dict:
-    return {
-        'title': str(record.get('title') or ''),
-        'body': str(record.get('body') or ''),
-        'announced_at': str(record.get('at') or ''),
         'payload': {},
     }
 

@@ -65,5 +65,4 @@ def build_javne_prijave_context(
 def build_postavke_context(request, parish_data: dict, parish_data_service: ParishDataService) -> dict:
     return {
         'settings': parish_data_service.load_settings(),
-        'parish_decree': parish_data.get('parishDecree', {}),
     }

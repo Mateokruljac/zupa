@@ -32,6 +32,7 @@ class TenantSettingsPayload(TypedDict, total=False):
     customTheme: bool
     colorScheme: str
     defaultMassIntentionStipend: float
+    luknoDefaultAmount: float
 
 
 DEFAULT_TENANT_SETTINGS: TenantSettingsPayload = {
@@ -44,6 +45,7 @@ DEFAULT_TENANT_SETTINGS: TenantSettingsPayload = {
     'email': 'ured@zupa-bdm-sb.hr',
     'logoUrl': '',
     'defaultMassIntentionStipend': 0,
+    'luknoDefaultAmount': 0,
 }
 
 IDENTITY_SETTING_KEYS = frozenset({
@@ -56,7 +58,10 @@ IDENTITY_SETTING_KEYS = frozenset({
     'email',
     'logoUrl',
 })
-OPERATIONAL_SETTING_KEYS = frozenset({'defaultMassIntentionStipend'})
+OPERATIONAL_SETTING_KEYS = frozenset({
+    'defaultMassIntentionStipend',
+    'luknoDefaultAmount',
+})
 APPEARANCE_SETTING_KEYS = frozenset(Settings.THEME_SETTING_KEYS)
 SUPPORTED_SETTING_KEYS = (
     IDENTITY_SETTING_KEYS
@@ -82,6 +87,19 @@ _COLOR_KEYS = frozenset({
 _COLOR_PATTERN = re.compile(r'^#[0-9a-fA-F]{6}$')
 _PRESET_PATTERN = re.compile(r'^[a-z0-9-]{1,40}$')
 _HTTP_URL_VALIDATOR = URLValidator(schemes=('http', 'https'))
+
+
+def parse_operational_amount(value) -> float:
+    """Nenegativan iznos iz postavki (stipend, zadani lukno)."""
+    if isinstance(value, bool):
+        raise ValidationError('Iznos mora biti broj.')
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        raise ValidationError('Iznos mora biti broj.') from None
+    if not math.isfinite(amount) or amount < 0:
+        raise ValidationError('Iznos mora biti nenegativan konačan broj.')
+    return amount
 
 
 def _validated_updates(payload: dict) -> dict:
@@ -150,22 +168,13 @@ def _validated_updates(payload: dict) -> dict:
         else:
             normalized['customTheme'] = value
 
-    if 'defaultMassIntentionStipend' in payload:
-        value = payload['defaultMassIntentionStipend']
-        if isinstance(value, bool):
-            errors['defaultMassIntentionStipend'] = 'Iznos mora biti broj.'
-        else:
-            try:
-                value = float(value)
-            except (TypeError, ValueError):
-                errors['defaultMassIntentionStipend'] = 'Iznos mora biti broj.'
-            else:
-                if not math.isfinite(value) or value < 0:
-                    errors['defaultMassIntentionStipend'] = (
-                        'Iznos mora biti nenegativan konačan broj.'
-                    )
-                else:
-                    normalized['defaultMassIntentionStipend'] = value
+    for amount_key in OPERATIONAL_SETTING_KEYS:
+        if amount_key not in payload:
+            continue
+        try:
+            normalized[amount_key] = parse_operational_amount(payload[amount_key])
+        except ValidationError as error:
+            errors[amount_key] = error.messages[0]
 
     if errors:
         raise ValidationError(errors)

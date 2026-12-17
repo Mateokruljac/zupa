@@ -1,9 +1,10 @@
 """
 Financijski operativni zapisi župe (bivši ključevi u Parish.data).
 
-Četiri tablice: zadani iznos lukna, ručni dugovi, računi, retci blagajne.
-Sakramentalni stipend i lukno obitelji nisu ovdje — žive na članstvu
-kućanstva odnosno nakanama; ekran dugovanja ih samo agregira.
+Tri tablice: ručni dugovi, računi, retci blagajne. Zadani iznos lukna
+živi u postavkama župe (`luknoDefaultAmount`), uz stipend nakane.
+Sakramentalni stipend i lukno obitelji nisu ovdje — žive na nakanama
+odnosno članstvu kućanstva; ekran dugovanja ih samo agregira.
 
 UI i dalje vidi camelCase dictove koje `operational_store` slaže preko
 `finance_records`. `public_identifier` je id za UI; fizički PK je `id`.
@@ -11,48 +12,6 @@ UI i dalje vidi camelCase dictove koje `operational_store` slaže preko
 """
 from core.models import FCTA
 from django.db import models
-
-from django_multitenant.schema import TenantBoundModel
-from django_multitenant.schema import with_tenant_schema
-
-
-class FinanceSettings(TenantBoundModel):
-    """
-    Skalarni financijski parametri jedne župe.
-
-    Zrno: jedna župa, jedan red (`OneToOne`, PK = parish id). Nije SCD2 —
-    zadani iznos lukna se overwritea. Nije UUID SCD1 jer je PK već parish.
-
-    Ne drži knjige ni retke blagajne.
-    """
-
-    parish = models.OneToOneField(
-        'pastoral.Parish',
-        on_delete=models.CASCADE,
-        related_name='finance_settings',
-        primary_key=True,
-    )
-    lukno_default_amount = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        default=0,
-        help_text='Iznos lukna kad obiteljska godina nema vlastiti iznos.',
-    )
-    unified_key = models.CharField(
-        'Jedinstveni ključ',
-        max_length=512,
-        blank=True,
-        db_index=True,
-    )
-    is_active = models.BooleanField('Aktivno', default=True, db_index=True)
-    created_at = models.DateTimeField('Kreirano', auto_now_add=True, null=True, blank=True)
-    updated_at = models.DateTimeField(auto_now=True)
-
-    @with_tenant_schema
-    def save(self, *args, **kwargs):
-        """`unified_key` je id župe — nema drugog poslovnog ključa postavki."""
-        self.unified_key = str(self.parish_id or self.unified_key)
-        return super().save(*args, **kwargs)
 
 
 class ParishDebt(FCTA):

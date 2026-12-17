@@ -79,6 +79,18 @@
         </div>
       </div>
 
+      <div class="settings-form__section">
+        <h3>Lukno</h3>
+        <div class="settings-form__grid">
+          <div class="settings-form__field settings-form__field--wide settings-form__field--compact">
+            {{ settings_form.lukno_default_amount.label_tag }}
+            {{ settings_form.lukno_default_amount }}
+            {% if settings_form.lukno_default_amount.help_text %}<small>{{ settings_form.lukno_default_amount.help_text }}</small>{% endif %}
+            {{ settings_form.lukno_default_amount.errors }}
+          </div>
+        </div>
+      </div>
+
       <details class="settings-advanced">
         <summary>
           <span>Izgled aplikacije</span>

@@ -193,10 +193,12 @@ def reconcile_anointing_records(parish: Parish, anointing_records: list[dict]) -
         anointing_event = _synchronize_anointing(parish, anointing_record)
         retained_event_ids.append(anointing_event.id)
 
-    removed_events = SacramentalEvent.objects.filter(
-        parish=parish,
-        event_type=SacramentalEvent.EventType.ANOINTING,
-    ).exclude(id__in=retained_event_ids)
+    removed_events = exclude_family_card_events(
+        SacramentalEvent.objects.filter(
+            parish=parish,
+            event_type=SacramentalEvent.EventType.ANOINTING,
+        ).exclude(id__in=retained_event_ids)
+    )
     for removed_event in removed_events.exclude(
         status=SacramentalEvent.Status.CANCELLED
     ):

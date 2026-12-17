@@ -18,7 +18,7 @@ Primarni dokument arhitekture baze: `MDs/DB_ARCHITECTURE_PROPOSAL.md`.
 | `isprave` | Matične knjige, predlošci, potvrde |
 | `liturgija` | Raspored misa, nakane, listić, kalendar |
 | `financije` | Blagajna, računi, dugovanja, lukno default |
-| `ured` | Kalendar, zadaci, vijeća, javne prijave, osnivački dekret |
+| `ured` | Kalendar, zadaci, vijeća, javne prijave |
 | `pregled` | Nadzorna ploča (bez vlastitih tablica) |
 
 ## Persistencija

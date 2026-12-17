@@ -116,6 +116,10 @@ def attach_ured_forms(
                 'defaultMassIntentionStipend',
                 0,
             ),
+            'lukno_default_amount': parish_settings.get(
+                'luknoDefaultAmount',
+                0,
+            ),
         })
         return True
 

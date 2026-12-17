@@ -885,14 +885,6 @@ DEMO_PARISH_DATA = json.loads(r"""
       "type": "liturgija"
     }
   ],
-  "announcements": [
-    {
-      "id": "an1",
-      "title": "Upis krizmanika 2026",
-      "body": "Župa bl. Djevice Marije, Slavonski Brod — prijava u župnom uredu ili putem obrasca do 15. ožujka.",
-      "at": "2026-06-09T10:27:30.049Z"
-    }
-  ],
   "zupniListicIssues": [],
   "publicSubmissions": [],
   "visits": [
@@ -1076,12 +1068,6 @@ DEMO_PARISH_DATA = json.loads(r"""
         "confirmed": true
       }
     ]
-  },
-  "parishDecree": {
-    "name": "Župa Blažene Djevice Marije",
-    "established": "—",
-    "territory": "Slavonski Brod (centar)",
-    "decreeRef": "Prema kan. 515–519 · II. sinoda đ.-srij. 2008"
   },
   "appGroups": [],
   "appUsers": [],
